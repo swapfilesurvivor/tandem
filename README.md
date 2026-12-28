@@ -138,6 +138,33 @@ page that keeps redrawing, it finds the element again by its role and name. It s
 asks you before passwords, payments, buying, posting, sending or deleting.
 An orange agent cursor shows where it points; your own mouse never moves.
 
+## Sequences: jobs that run themselves
+
+A **Sequence** is a job written as a flowchart of plain-English steps that
+Claude runs from start to finish in its own Agent Space, deciding the clicks
+itself. Make one with **+ New sequence** in the sidebar. Each box is one of:
+
+- **Do**: one step, such as "Open Intel's careers site and search for AI engineer".
+- **For each**: repeats a step for every item the last list-making step found,
+  such as "open each listing and note the salary" (up to 20 items).
+- **Check**: a yes/no decision with its own exits: next step, skip the next
+  step, end, or jump to any step. That lets a sequence branch and loop back,
+  like a decision tree.
+
+Tick **Ask me before continuing** on a box to pause there and check its result.
+Press **Run**, or **Run step by step** to approve each step. While it runs, the
+live flow above the chat shows which box it is on, with Pause, Step and
+Continue. Claude stops only for passwords, payments, or sending, posting and
+deleting.
+
+Each run saves its results to `Documents/Tandem Sequences/<name>/<date time>/`:
+`summary.txt`, `result.csv` (the last list, as a table), `result.json`, one file
+per step and a log. From a terminal:
+
+```bash
+agent/tandem-sequence.mjs --file my-sequence.json --run-dir ./run1
+```
+
 ## Import logins (Google and others)
 
 Google refuses to sign in inside Electron-based browsers, Tandem included. Sign

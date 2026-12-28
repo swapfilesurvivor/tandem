@@ -142,17 +142,18 @@ function renderChat() {
   $("chat-target").textContent = c.target ? "· " + c.target : "· new task";
   // A new task uses the picked agent; an existing chat keeps the agent it started with.
   const agent = c.agent || pickedAgent();
-  const label = agent === "claude" ? "Claude" : "Qwen";
+  const label = agent === "qwen" ? "Qwen" : agent === "sequence" ? "The sequence" : "Claude";
   for (const b of document.querySelectorAll("#agent-pick button")) {
-    b.setAttribute("aria-checked", String(b.dataset.agent === agent));
-    b.disabled = Boolean(c.target) && b.dataset.agent !== agent;
+    b.setAttribute("aria-checked", String(b.dataset.agent === (agent === "sequence" ? "claude" : agent)));
+    b.disabled = Boolean(c.target) && b.dataset.agent !== (agent === "sequence" ? "claude" : agent);
   }
   $("agent-pick").title = c.target ? `This chat uses ${label}. Start a new task from Home to switch.` : "Which agent does the next task";
-  $("chat-input").placeholder = c.target ? `Follow up with ${label}…` : `Ask ${label} to do something on the web…`;
+  $("chat-input").placeholder = agent === "sequence" ? "Ask Claude about this run, or to do more here…" : c.target ? `Follow up with ${label}…` : `Ask ${label} to do something on the web…`;
   $("chat-send").disabled = c.running;
   $("chat-stop").hidden = !c.running;
   $("agent-pick").hidden = c.running;
   $("chat-status").textContent = c.running ? `${label} is working…` : "";
+  renderSeqLive(c);
   const key = (c.target || "") + ":" + c.messages.length;
   if (key === chatCount) return;
   chatCount = key;
@@ -161,10 +162,10 @@ function renderChat() {
   if (!c.messages.length) {
     log.append(el("p", "hint", c.target
       ? "This agent's chat starts here."
-      : "Type a task. Qwen (on this computer) opens its own Agent Space, works there, and answers here. You can watch it and take over any time."));
+      : "Type a task. The agent you pick below opens its own Agent Space, works there, and answers here. You can watch it and take over any time. For a job with several steps, make a Sequence."));
   }
   for (const m of c.messages) {
-    const icon = { action: "→ ", note: "📝 ", ask: "✋ ", done: "", error: "", thought: "", plan: "🗺 Plan\n", search: "🔎 " }[m.type] ?? "";
+    const icon = { action: "→ ", note: "📝 ", ask: "✋ ", done: "", error: "", thought: "", plan: "🗺 Plan\n", step: "▶ ", search: "🔎 " }[m.type] ?? "";
     log.append(el("div", "msg " + (m.role === "user" ? "user" : m.type), icon + m.text));
   }
   log.scrollTop = log.scrollHeight;
@@ -177,6 +178,7 @@ function render(state) {
   renderBanner();
   renderChat();
   renderStorage();
+  renderSequences();
 }
 
 function renderStorage() {
@@ -273,6 +275,205 @@ for (const b of document.querySelectorAll("#agent-pick button")) {
   };
 }
 
+// ---- Sequences: a flowchart of steps that Claude runs end to end -----------------
+let seqDraft = null; // the sequence being edited: {id, name, steps}
+let seqSel = -1; // index of the selected step
+const kindLabel = { do: "Do", each: "For each", if: "Check" };
+const newStep = (kind = "do") => ({ id: Math.random().toString(36).slice(2, 8), kind, text: "", review: false, yes: "next", no: "skip" });
+
+function renderSequences() {
+  const list = $("seq-list");
+  list.textContent = "";
+  for (const q of S.sequences || []) {
+    const li = el("li", "seq" + (q.running ? " working" : ""));
+    li.append(el("span", "badge"));
+    const meta = el("div", "meta");
+    meta.append(el("span", "name", q.name));
+    const last = q.running ? "Running…" : q.lastRun ? `Last run: ${q.lastRun.state}` : "Not run yet";
+    meta.append(el("span", "sub", `${q.steps.length} step${q.steps.length === 1 ? "" : "s"} · ${last}`));
+    li.append(meta);
+    const run = el("button", "ghost run", q.running ? "◼" : "▶");
+    run.type = "button";
+    run.title = q.running ? "Show the run" : "Run now";
+    run.onclick = async (e) => {
+      e.stopPropagation();
+      if (q.running) return showSpaceByName(q.running);
+      const r = await api.ask("ui:seqRun", { id: q.id });
+      if (!r.ok) alert(r.message);
+    };
+    li.append(run);
+    li.onclick = () => (q.running ? showSpaceByName(q.running) : openSeq(q));
+    list.append(li);
+  }
+  if (!$("seq-dialog").hidden && seqDraft) renderSeqFlow();
+}
+function showSpaceByName(name) {
+  const sp = S.spaces.find((s) => s.name === name);
+  if (sp) api.send("ui:showSpace", sp.id);
+}
+
+function openSeq(q) {
+  seqDraft = q ? JSON.parse(JSON.stringify({ id: q.id, name: q.name, steps: q.steps })) : { id: "", name: "", steps: [newStep()] };
+  for (const st of seqDraft.steps) { st.yes ||= "next"; st.no ||= "skip"; }
+  seqSel = 0;
+  $("seq-name").value = seqDraft.name;
+  $("seq-msg").textContent = "";
+  $("seq-delete").hidden = !seqDraft.id;
+  $("seq-dialog").hidden = false;
+  api.send("ui:top", window.innerHeight);
+  renderSeqFlow();
+  renderSeqEdit();
+  (seqDraft.name ? $("seq-text") : $("seq-name")).focus();
+}
+function closeSeq() {
+  $("seq-dialog").hidden = true;
+  seqDraft = null;
+  renderBanner();
+}
+
+function targetLabel(where, i) {
+  const steps = seqDraft.steps;
+  if (where === "next") return i + 1 < steps.length ? `step ${i + 2}` : "end";
+  if (where === "skip") return i + 2 < steps.length ? `step ${i + 3}` : "end";
+  if (where === "end") return "end";
+  const j = steps.findIndex((s) => s.id === where);
+  return j >= 0 ? `step ${j + 1}` : "next step";
+}
+
+function renderSeqFlow() {
+  const flow = $("seq-flow");
+  flow.textContent = "";
+  flow.append(el("div", "flow-cap", "Start"));
+  seqDraft.steps.forEach((st, i) => {
+    flow.append(el("div", "flow-arrow", "↓"));
+    const box = el("button", `flow-box kind-${st.kind}${i === seqSel ? " sel" : ""}`);
+    box.type = "button";
+    const head = el("div", "flow-head");
+    head.append(el("span", "flow-num", String(i + 1)), el("span", "flow-kind", kindLabel[st.kind]));
+    if (st.review) head.append(el("span", "flow-flag", "✋ ask me"));
+    box.append(head, el("div", "flow-text", st.text || "(empty step: click to write it)"));
+    if (st.kind === "each") box.append(el("div", "flow-sub", "↻ repeats for every item in the last list"));
+    if (st.kind === "if") box.append(el("div", "flow-sub", `yes → ${targetLabel(st.yes, i)}   ·   no → ${targetLabel(st.no, i)}`));
+    box.onclick = () => { seqSel = i; renderSeqFlow(); renderSeqEdit(); $("seq-text").focus(); };
+    flow.append(box);
+  });
+  flow.append(el("div", "flow-arrow", "↓"), el("div", "flow-cap", "Results: table + summary"));
+}
+
+function fillTargets(sel, value, i) {
+  sel.textContent = "";
+  const opts = [["next", "Next step"], ["skip", "Skip the next step"], ["end", "End the run"]];
+  seqDraft.steps.forEach((s, j) => { if (j !== i) opts.push([s.id, `Step ${j + 1}: ${(s.text || "").slice(0, 40)}`]); });
+  for (const [v, t] of opts) {
+    const o = el("option", null, t);
+    o.value = v;
+    o.selected = v === value;
+    sel.append(o);
+  }
+}
+
+function renderSeqEdit() {
+  const st = seqDraft.steps[seqSel];
+  $("seq-edit-empty").hidden = Boolean(st);
+  $("seq-edit-form").hidden = !st;
+  if (!st) return;
+  $("seq-edit-num").textContent = `${seqSel + 1} of ${seqDraft.steps.length}`;
+  $("seq-text").value = st.text;
+  $("seq-kind").value = st.kind;
+  $("seq-review").checked = st.review;
+  $("seq-branch").hidden = st.kind !== "if";
+  fillTargets($("seq-yes"), st.yes, seqSel);
+  fillTargets($("seq-no"), st.no, seqSel);
+  $("seq-up").disabled = seqSel === 0;
+  $("seq-down").disabled = seqSel === seqDraft.steps.length - 1;
+}
+
+const selStep = () => seqDraft?.steps[seqSel];
+$("seq-text").oninput = () => { selStep().text = $("seq-text").value; renderSeqFlow(); };
+$("seq-kind").onchange = () => { selStep().kind = $("seq-kind").value; renderSeqFlow(); renderSeqEdit(); };
+$("seq-review").onchange = () => { selStep().review = $("seq-review").checked; renderSeqFlow(); };
+$("seq-yes").onchange = () => { selStep().yes = $("seq-yes").value; renderSeqFlow(); };
+$("seq-no").onchange = () => { selStep().no = $("seq-no").value; renderSeqFlow(); };
+$("seq-name").oninput = () => { seqDraft.name = $("seq-name").value; };
+$("seq-add").onclick = () => {
+  seqDraft.steps.splice(seqSel + 1, 0, newStep());
+  seqSel = seqSel + 1;
+  renderSeqFlow(); renderSeqEdit(); $("seq-text").focus();
+};
+function moveStep(d) {
+  const j = seqSel + d;
+  const s = seqDraft.steps;
+  if (j < 0 || j >= s.length) return;
+  [s[seqSel], s[j]] = [s[j], s[seqSel]];
+  seqSel = j;
+  renderSeqFlow(); renderSeqEdit();
+}
+$("seq-up").onclick = () => moveStep(-1);
+$("seq-down").onclick = () => moveStep(1);
+$("seq-del-step").onclick = () => {
+  const gone = seqDraft.steps.splice(seqSel, 1)[0];
+  for (const s of seqDraft.steps) { if (s.yes === gone.id) s.yes = "next"; if (s.no === gone.id) s.no = "skip"; }
+  seqSel = Math.min(seqSel, seqDraft.steps.length - 1);
+  renderSeqFlow(); renderSeqEdit();
+};
+
+async function saveSeq() {
+  seqDraft.name = $("seq-name").value.trim();
+  if (!seqDraft.name) { $("seq-msg").textContent = "Give the sequence a name first."; $("seq-name").focus(); return null; }
+  if (!seqDraft.steps.some((s) => s.text.trim())) { $("seq-msg").textContent = "Write at least one step."; return null; }
+  seqDraft.id = await api.ask("ui:seqSave", seqDraft);
+  $("seq-delete").hidden = false;
+  $("seq-msg").textContent = "Saved.";
+  return seqDraft.id;
+}
+async function runSeq(stepMode) {
+  const id = await saveSeq();
+  if (!id) return;
+  const r = await api.ask("ui:seqRun", { id, stepMode });
+  if (!r.ok) { $("seq-msg").textContent = r.message; return; }
+  closeSeq();
+}
+$("seq-save").onclick = saveSeq;
+$("seq-form").onsubmit = (e) => { e.preventDefault(); runSeq(false); };
+$("seq-run-step").onclick = () => runSeq(true);
+$("seq-close").onclick = closeSeq;
+$("seq-delete").onclick = () => {
+  if (!seqDraft.id || !confirm(`Delete the sequence "${seqDraft.name}"? Its saved results stay in Documents/Tandem Sequences.`)) return;
+  api.send("ui:seqDelete", seqDraft.id);
+  closeSeq();
+};
+$("seq-folder").onclick = () => api.send("ui:seqOpenFolder", null);
+$("new-seq").onclick = () => openSeq(null);
+
+// the live flow of a running (or finished) sequence, above the chat
+const flowStateText = { running: "Running", paused: "Paused", review: "Waiting for you to check", done: "Finished", failed: "Failed", stopped: "Stopped" };
+function renderSeqLive(c) {
+  const f = c.flow;
+  $("seq-live").hidden = !f;
+  if (!f) return;
+  $("seq-live-name").textContent = f.name;
+  $("seq-live-state").textContent = (flowStateText[f.state] || f.state) + (f.item ? ` · item ${f.item}` : "");
+  const ol = $("seq-live-steps");
+  ol.textContent = "";
+  for (const st of f.steps) {
+    const done = f.done.includes(st.id) && !(st.id === f.current && f.state === "running");
+    const cls = st.id === f.failed ? "failed" : done ? "done" : st.id === f.current ? "current" : f.skipped.includes(st.id) ? "skipped" : "";
+    const li = el("li", `${cls} kind-${st.kind}`);
+    li.append(el("span", "flow-kind", kindLabel[st.kind] || "Do"), el("span", "live-text", st.text));
+    ol.append(li);
+  }
+  const live = c.running && ["running", "paused", "review"].includes(f.state);
+  const waiting = f.state === "paused" || f.state === "review";
+  $("seq-pause").hidden = !live || waiting;
+  $("seq-step").hidden = !live || !waiting;
+  $("seq-continue").hidden = !live || !waiting;
+  $("seq-results").hidden = live;
+  $("seq-results").onclick = () => api.send("ui:seqOpenFolder", f.runDir);
+}
+$("seq-pause").onclick = () => api.send("ui:seqControl", "pause");
+$("seq-step").onclick = () => api.send("ui:seqControl", "step");
+$("seq-continue").onclick = () => api.send("ui:seqControl", "continue");
+
 $("banner-always").onclick = () => api.send("ui:permission", { id: S.activeSpaceId, allow: true, always: true });
 $("banner-allow").onclick = () => api.send("ui:permission", { id: S.activeSpaceId, allow: true });
 $("banner-deny").onclick = () => api.send("ui:permission", { id: S.activeSpaceId, allow: false });
@@ -331,7 +532,7 @@ document.addEventListener("keydown", (e) => {
 });
 // While a dialog is open the page view stays out of its way; otherwise it sits under the top bar.
 function sendTop() {
-  const dialogOpen = ["dialog", "storage-dialog", "import-dialog"].some((id) => !$(id).hidden);
+  const dialogOpen = ["dialog", "storage-dialog", "import-dialog", "seq-dialog"].some((id) => !$(id).hidden);
   api.send("ui:top", dialogOpen ? window.innerHeight : $("top").getBoundingClientRect().height);
 }
 window.addEventListener("resize", sendTop);

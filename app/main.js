@@ -1,5 +1,5 @@
 // Tandem: a Linux browser where you and your AI agents browse side by side.
-import { app, BrowserWindow, WebContentsView, ipcMain, session, webContents, Menu } from "electron";
+import { app, BrowserWindow, WebContentsView, ipcMain, session, webContents, Menu, shell } from "electron";
 import path from "node:path";
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -283,6 +283,7 @@ function pushUi() {
 function snapshotForUi() {
   return {
     chat: chatView(),
+    sequences: sequencesForUi(),
     storageAllow: state.storageAllow,
     activeSpaceId: state.activeSpaceId,
     profiles: state.listProfiles().profiles,
@@ -359,6 +360,19 @@ function registerIpc() {
   ipcMain.on("ui:showSpace", (_e, id) => showSpace(id));
   ipcMain.on("ui:agentSend", (_e, text) => agentSend(text));
   ipcMain.on("ui:agentStop", () => agentStop());
+  ipcMain.handle("ui:seqSave", (_e, q) => seqSave(q));
+  ipcMain.on("ui:seqDelete", (_e, id) => {
+    sequences = sequences.filter((q) => q.id !== id);
+    saveSequences();
+    pushUi();
+  });
+  ipcMain.handle("ui:seqRun", (_e, opts) => seqRun(opts || {}));
+  ipcMain.on("ui:seqControl", (_e, cmd) => seqControl(cmd));
+  ipcMain.on("ui:seqOpenFolder", (_e, dir) => {
+    const root = runsRoot();
+    const target = path.resolve(String(dir || root));
+    if (target === root || target.startsWith(root + path.sep)) shell.openPath(fs.existsSync(target) ? target : root);
+  });
   ipcMain.on("ui:newSpace", (_e, { name, profileId, newProfile }) => {
     if (newProfile) profileId = state.addProfile(newProfile).id;
     userCreateSpace(name, profileId);
@@ -494,7 +508,7 @@ let newChat = { messages: [], proc: null }; // the composer when no agent Space 
 
 function chatFor(space) {
   if (!space || space.ownership !== "agent") return null;
-  if (!chats.has(space.name)) chats.set(space.name, { messages: [], proc: null, agent: space.name.startsWith("claude-") ? "claude" : "qwen" });
+  if (!chats.has(space.name)) chats.set(space.name, { messages: [], proc: null, agent: space.name.startsWith("qwen-") ? "qwen" : "claude" });
   return chats.get(space.name);
 }
 
@@ -505,6 +519,7 @@ function chatView() {
   return {
     target: chat ? space.name : null,
     agent: chat ? chat.agent : null,
+    flow: chat?.flow || null,
     running: Boolean(c.proc),
     messages: c.messages.slice(-200),
   };
@@ -535,13 +550,20 @@ function agentSend(input) {
     .join("\n");
   chat.messages.push({ role: "user", type: "user", text });
 
-  const script = path.join(here, "..", "agent", chat.agent === "claude" ? "tandem-claude.mjs" : "tandem-qwen.mjs");
+  const script = path.join(here, "..", "agent", chat.agent === "qwen" ? "tandem-qwen.mjs" : "tandem-claude.mjs");
+  // a follow-up in a Sequence's Space is a Claude chat that starts fresh there
+  if (chat.agent === "sequence") cont = false;
   const args = [script, "--json", "--no-finish", "--space", name];
   if (cont) args.push("--continue");
   if (context) args.push("--context", context);
   args.push(text);
+  startAgent(chat, name, args, { showOnStart: !cont });
+}
+
+// Runs an agent script and streams its JSON events into the chat.
+function startAgent(chat, name, args, { showOnStart = true, stdin = false } = {}) {
   const env = { ...process.env, ELECTRON_RUN_AS_NODE: "1", TANDEM_BROWSER: path.join(here, "..", "cli", "tandem-browser.mjs") };
-  const proc = spawn(process.execPath, args, { env, stdio: ["ignore", "pipe", "pipe"] });
+  const proc = spawn(process.execPath, args, { env, stdio: [stdin ? "pipe" : "ignore", "pipe", "pipe"] });
   chat.proc = proc;
   let buf = "";
   proc.stdout.on("data", (d) => {
@@ -552,13 +574,20 @@ function agentSend(input) {
       buf = buf.slice(nl + 1);
       try {
         const ev = JSON.parse(line);
+        if (ev.type === "flow") {
+          chat.flow = ev.flow;
+          const seq = sequences.find((q) => q.id === chat.seqId);
+          if (seq) seq.lastRun = { dir: ev.flow.runDir, state: ev.flow.state, when: chat.started };
+          pushUi();
+          continue;
+        }
         chat.messages.push({ role: "agent", type: ev.type, text: ev.text });
-        if (ev.type === "info" && !cont) {
+        if (ev.type === "info" && showOnStart) {
           // the agent's Space now exists: show it, so the person can watch
           const sp = [...state.spaces.values()].find((x) => x.name === name);
-          if (sp) showSpace(sp.id);
+          if (sp && state.activeSpaceId !== sp.id) showSpace(sp.id);
         }
-        if (ev.type === "thought") {
+        if (ev.type === "thought" || ev.type === "plan" || ev.type === "step") {
           const sp = [...state.spaces.values()].find((x) => x.name === name);
           if (sp) sp.agentState = ev.text.slice(0, 120);
         }
@@ -571,6 +600,7 @@ function agentSend(input) {
   proc.on("close", (code) => {
     chat.proc = null;
     if (code && code !== 0 && err.trim()) chat.messages.push({ role: "agent", type: "error", text: err.trim().split("\n").slice(-3).join(" ") });
+    if (chat.seqId) saveSequences();
     const sp = [...state.spaces.values()].find((x) => x.name === name);
     if (sp) sp.agentState = "Waiting for you";
     pushUi();
@@ -578,10 +608,74 @@ function agentSend(input) {
   pushUi();
 }
 
+// ---- Sequences: flowcharts of steps that Claude runs end to end -------------------
+// Stored in sequences.json in Tandem's settings folder; each run writes its results to
+// Documents/Tandem Sequences/<sequence>/<date time>/.
+
+let sequences = [];
+const seqFile = () => path.join(app.getPath("userData"), "sequences.json");
+const runsRoot = () => path.join(app.getPath("documents"), "Tandem Sequences");
+function loadSequences() {
+  try { sequences = JSON.parse(fs.readFileSync(seqFile(), "utf8")); } catch { sequences = []; }
+}
+function saveSequences() {
+  fs.writeFileSync(seqFile(), JSON.stringify(sequences, null, 2));
+}
+function sequencesForUi() {
+  const running = new Map([...chats.entries()].filter(([, c]) => c.seqId && c.proc).map(([n, c]) => [c.seqId, n]));
+  return sequences.map((q) => ({ ...q, running: running.get(q.id) || null }));
+}
+const slug = (t) => String(t).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 30) || "sequence";
+const cleanStep = (st) => ({
+  id: String(st.id || Math.random().toString(36).slice(2, 8)).replace(/[^a-z0-9]/gi, "").slice(0, 12),
+  kind: ["do", "each", "if"].includes(st.kind) ? st.kind : "do",
+  text: String(st.text || "").slice(0, 2000),
+  review: Boolean(st.review),
+  ...(st.kind === "if" ? { yes: String(st.yes || "next"), no: String(st.no || "skip") } : {}),
+});
+
+function seqSave(input) {
+  const q = {
+    id: String(input.id || Date.now().toString(36)).replace(/[^a-z0-9]/gi, ""),
+    name: String(input.name || "Untitled sequence").trim().slice(0, 80) || "Untitled sequence",
+    steps: (input.steps || []).map(cleanStep).filter((st) => st.text.trim()),
+  };
+  const i = sequences.findIndex((x) => x.id === q.id);
+  if (i >= 0) sequences[i] = { ...sequences[i], ...q };
+  else sequences.push(q);
+  saveSequences();
+  pushUi();
+  return q.id;
+}
+
+function seqRun({ id, stepMode }) {
+  const q = sequences.find((x) => x.id === id);
+  if (!q || !q.steps.length) return { ok: false, message: "This sequence has no steps yet." };
+  if ([...chats.values()].some((c) => c.seqId === id && c.proc)) return { ok: false, message: "It is already running." };
+  const stamp = new Date().toISOString().replace("T", " ").slice(0, 19).replace(/:/g, "-");
+  const runDir = path.join(runsRoot(), slug(q.name), stamp);
+  fs.mkdirSync(runDir, { recursive: true });
+  fs.writeFileSync(path.join(runDir, "sequence.json"), JSON.stringify(q, null, 2));
+  const name = `seq-${slug(q.name).slice(0, 16)}-${new Date().toISOString().slice(11, 19).replace(/:/g, "")}`;
+  const chat = { messages: [{ role: "user", type: "user", text: `Run sequence "${q.name}"${stepMode ? " one step at a time" : ""}` }], proc: null, agent: "sequence", seqId: id, flow: null, started: new Date().toISOString() };
+  chats.set(name, chat);
+  const args = [path.join(here, "..", "agent", "tandem-sequence.mjs"), "--json", "--file", path.join(runDir, "sequence.json"), "--run-dir", runDir, "--space", name];
+  if (stepMode) args.push("--step");
+  startAgent(chat, name, args, { stdin: true });
+  return { ok: true, space: name };
+}
+
+function seqControl(cmd) {
+  const c = chatFor(activeSpace());
+  if (!c?.proc?.stdin || !["pause", "resume", "step", "continue", "stop"].includes(cmd)) return;
+  c.proc.stdin.write(cmd + "\n");
+}
+
 function agentStop() {
   const c = chatFor(activeSpace()) || newChat;
   if (c.proc) {
-    c.proc.kill("SIGTERM");
+    if (c.proc.stdin) c.proc.stdin.write("stop\n");
+    else c.proc.kill("SIGTERM");
     c.messages.push({ role: "agent", type: "error", text: "Stopped." });
     pushUi();
   }
@@ -798,6 +892,7 @@ app.on("second-instance", (_e, argv) => {
 app.whenReady().then(async () => {
   Menu.setApplicationMenu(null);
   state = new State(app.getPath("userData"));
+  loadSequences();
   browserApi.state = state;
   registerIpc();
   createWindows();

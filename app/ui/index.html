@@ -17,9 +17,23 @@
     <div class="section-label">Agent Spaces</div>
     <ul id="agent-spaces" class="spaces"></ul>
     <p id="agent-empty" class="hint">When an agent starts a task, its Space shows up here. It works there without touching your tabs.</p>
+    <div class="section-label">Sequences</div>
+    <ul id="seq-list" class="spaces"></ul>
+    <button id="new-seq" class="ghost">+ New sequence</button>
 
     <section id="chat">
       <div class="section-label">Agent <span id="chat-target"></span></div>
+      <div id="seq-live" hidden>
+        <div class="row"><strong id="seq-live-name"></strong><span class="spacer"></span><span id="seq-live-state" class="hint"></span></div>
+        <ol id="seq-live-steps"></ol>
+        <div class="row">
+          <button type="button" id="seq-pause" class="ghost">Pause</button>
+          <button type="button" id="seq-step" class="ghost">Step</button>
+          <button type="button" id="seq-continue">Continue</button>
+          <span class="spacer"></span>
+          <button type="button" id="seq-results" class="ghost">Open results</button>
+        </div>
+      </div>
       <div id="chat-log"></div>
       <form id="chat-form">
         <textarea id="chat-input" rows="2" placeholder="Ask Claude to do something on the web…"></textarea>
@@ -102,6 +116,53 @@
         <span class="spacer"></span>
         <button type="button" id="import-close" class="ghost">Close</button>
         <button type="submit" id="import-go">Import</button>
+      </div>
+    </form>
+  </div>
+  <div id="seq-dialog" class="dialog" hidden>
+    <form id="seq-form">
+      <div class="row"><input id="seq-name" placeholder="Sequence name, e.g. Intel AI jobs" spellcheck="false"><span class="spacer"></span><button type="button" id="seq-close" class="ghost">Close</button></div>
+      <div id="seq-body">
+        <div id="seq-flow-wrap">
+          <div id="seq-flow"></div>
+          <button type="button" id="seq-add" class="ghost">+ Add step</button>
+        </div>
+        <div id="seq-edit">
+          <p id="seq-edit-empty" class="hint">Click a box in the flowchart to edit its step, or add a step.</p>
+          <div id="seq-edit-form" hidden>
+            <label>Step <span id="seq-edit-num"></span>
+              <textarea id="seq-text" rows="5" placeholder="In plain words, what should happen. e.g. Open Intel's careers site and search for AI engineer"></textarea>
+            </label>
+            <label>Type
+              <select id="seq-kind">
+                <option value="do">Do this</option>
+                <option value="each">For each item from the last list</option>
+                <option value="if">Check (if): decide yes or no</option>
+              </select>
+            </label>
+            <div id="seq-branch" hidden>
+              <label>If yes, go to <select id="seq-yes"></select></label>
+              <label>If no, go to <select id="seq-no"></select></label>
+            </div>
+            <label class="check"><input type="checkbox" id="seq-review"> Ask me before continuing (pause after this step so I can check it)</label>
+            <div class="row">
+              <button type="button" id="seq-up" class="ghost">↑ Move up</button>
+              <button type="button" id="seq-down" class="ghost">↓ Move down</button>
+              <span class="spacer"></span>
+              <button type="button" id="seq-del-step" class="ghost danger">Delete step</button>
+            </div>
+          </div>
+          <p class="hint">Claude runs the steps in its own Agent Space and decides the clicks itself. It stops only for passwords, payments, or sending, posting and deleting. Each run saves its results (a table and a summary) to Documents/Tandem Sequences.</p>
+        </div>
+      </div>
+      <p id="seq-msg" class="hint"></p>
+      <div class="row">
+        <button type="button" id="seq-delete" class="ghost danger">Delete sequence</button>
+        <button type="button" id="seq-folder" class="ghost">Results folder</button>
+        <span class="spacer"></span>
+        <button type="button" id="seq-save" class="ghost">Save</button>
+        <button type="button" id="seq-run-step" class="ghost">Run step by step</button>
+        <button type="submit" id="seq-run">Run</button>
       </div>
     </form>
   </div>

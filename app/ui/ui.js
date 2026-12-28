@@ -278,7 +278,7 @@ for (const b of document.querySelectorAll("#agent-pick button")) {
 // ---- Sequences: a flowchart of steps that Claude runs end to end -----------------
 let seqDraft = null; // the sequence being edited: {id, name, steps}
 let seqSel = -1; // index of the selected step
-const kindLabel = { do: "Do", each: "For each", if: "Check" };
+const kindLabel = { do: "Do", each: "For each", if: "Check", you: "You" };
 const newStep = (kind = "do") => ({ id: Math.random().toString(36).slice(2, 8), kind, text: "", review: false, yes: "next", no: "skip" });
 
 function renderSequences() {
@@ -289,7 +289,7 @@ function renderSequences() {
     li.append(el("span", "badge"));
     const meta = el("div", "meta");
     meta.append(el("span", "name", q.name));
-    const last = q.running ? "Running…" : q.lastRun ? `Last run: ${q.lastRun.state}` : "Not run yet";
+    const last = q.running ? "Running…" : q.nextRun ? `Next: ${whenText(q.nextRun)}` : q.lastRun ? `Last run: ${q.lastRun.state}` : "Not run yet";
     meta.append(el("span", "sub", `${q.steps.length} step${q.steps.length === 1 ? "" : "s"} · ${last}`));
     li.append(meta);
     const run = el("button", "ghost run", q.running ? "◼" : "▶");
@@ -313,7 +313,14 @@ function showSpaceByName(name) {
 }
 
 function openSeq(q) {
-  seqDraft = q ? JSON.parse(JSON.stringify({ id: q.id, name: q.name, steps: q.steps })) : { id: "", name: "", steps: [newStep()] };
+  seqDraft = q ? JSON.parse(JSON.stringify({ id: q.id, name: q.name, steps: q.steps, schedule: q.schedule || { mode: "off" } })) : { id: "", name: "", steps: [newStep()], schedule: { mode: "off" } };
+  const sch = seqDraft.schedule;
+  $("sch-mode").value = sch.mode || "off";
+  $("sch-day").value = String(sch.day ?? 1);
+  $("sch-time").value = sch.time || "09:00";
+  $("sch-hours").value = sch.hours || 4;
+  renderSchedule();
+  renderRuns(q);
   for (const st of seqDraft.steps) { st.yes ||= "next"; st.no ||= "skip"; }
   seqSel = 0;
   $("seq-name").value = seqDraft.name;
@@ -353,6 +360,7 @@ function renderSeqFlow() {
     if (st.review) head.append(el("span", "flow-flag", "✋ ask me"));
     box.append(head, el("div", "flow-text", st.text || "(empty step: click to write it)"));
     if (st.kind === "each") box.append(el("div", "flow-sub", "↻ repeats for every item in the last list"));
+    if (st.kind === "you") box.append(el("div", "flow-sub", "✋ pauses here for you to do this"));
     if (st.kind === "if") box.append(el("div", "flow-sub", `yes → ${targetLabel(st.yes, i)}   ·   no → ${targetLabel(st.no, i)}`));
     box.onclick = () => { seqSel = i; renderSeqFlow(); renderSeqEdit(); $("seq-text").focus(); };
     flow.append(box);
@@ -434,6 +442,42 @@ async function runSeq(stepMode) {
   closeSeq();
 }
 $("seq-save").onclick = saveSeq;
+
+function whenText(iso) {
+  const d = new Date(iso);
+  const today = new Date();
+  const tomorrow = new Date(Date.now() + 864e5);
+  const t = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  if (d.toDateString() === today.toDateString()) return `today ${t}`;
+  if (d.toDateString() === tomorrow.toDateString()) return `tomorrow ${t}`;
+  return `${d.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" })} ${t}`;
+}
+function renderSchedule() {
+  const mode = $("sch-mode").value;
+  seqDraft.schedule = { mode, time: $("sch-time").value || "09:00", day: Number($("sch-day").value), hours: Number($("sch-hours").value) || 4 };
+  $("sch-day").hidden = mode !== "weekly";
+  $("sch-time-wrap").hidden = mode === "off" || mode === "hourly";
+  $("sch-hours-wrap").hidden = mode !== "hourly";
+  $("sch-note").textContent = mode === "off"
+    ? ""
+    : "Runs in the background while Tandem is open (a run missed while it was closed happens when you open it, if less than 12 hours late). Each run marks the rows that are new since the last one, and you get a notification when it finishes. Press Save to turn it on.";
+}
+for (const id of ["sch-mode", "sch-day", "sch-time", "sch-hours"]) $(id).addEventListener("input", renderSchedule);
+function renderRuns(q) {
+  const ul = $("seq-runs");
+  ul.textContent = "";
+  const runs = q?.runs || (q?.lastRun ? [q.lastRun] : []);
+  $("seq-runs-wrap").hidden = !runs.length;
+  for (const r of runs.slice(0, 8)) {
+    const li = el("li");
+    const b = el("button", "ghost", `${whenText(r.when)} · ${r.state}${r.scheduled ? " · scheduled" : ""}`);
+    b.type = "button";
+    b.title = "Open this run's results folder";
+    b.onclick = () => api.send("ui:seqOpenFolder", r.dir);
+    li.append(b);
+    ul.append(li);
+  }
+}
 $("seq-form").onsubmit = (e) => { e.preventDefault(); runSeq(false); };
 $("seq-run-step").onclick = () => runSeq(true);
 $("seq-close").onclick = closeSeq;

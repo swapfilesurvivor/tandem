@@ -147,6 +147,9 @@ itself. Make one with **+ New sequence** in the sidebar. Each box is one of:
 - **Do**: one step, such as "Open Intel's careers site and search for AI engineer".
 - **For each**: repeats a step for every item the last list-making step found,
   such as "open each listing and note the salary" (up to 20 items).
+- **You do this**: a step for you, such as signing in. The run pauses and
+  shows the step as instructions; press Take over, do it, and Hand back to
+  continue. Claude never types passwords.
 - **Check**: a yes/no decision with its own exits: next step, skip the next
   step, end, or jump to any step. That lets a sequence branch and loop back,
   like a decision tree.
@@ -156,6 +159,13 @@ Press **Run**, or **Run step by step** to approve each step. While it runs, the
 live flow above the chat shows which box it is on, with Pause, Step and
 Continue. Claude stops only for passwords, payments, or sending, posting and
 deleting.
+
+Give a sequence a **schedule** (every day, every weekday, every week or every
+few hours) and it runs in the background while Tandem is open. A run missed
+while Tandem was closed happens when you open it, if less than 12 hours late.
+Each run marks the rows that are new since the last good run
+(`new_since_last_run` in the table), and you get a notification when it
+finishes. The editor lists past runs.
 
 Each run saves its results to `Documents/Tandem Sequences/<name>/<date time>/`:
 `summary.txt`, `result.csv` (the last list, as a table), `result.json`, one file

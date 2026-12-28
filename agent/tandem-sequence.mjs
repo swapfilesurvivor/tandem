@@ -6,6 +6,8 @@
 // A sequence is {name, steps: [{id, kind, text, review, yes, no}]}:
 //   kind "do"    Claude does the step in the Space.
 //   kind "each"  Claude does the step once for every item the last list-making step found.
+//   kind "you"   the person does this step (sign in, pay...): the run pauses with the
+//                step's text as instructions until they press Continue.
 //   kind "if"    Claude checks the condition; the run goes to `yes` or `no`
 //                ("next", "skip" = the step after next, "end", or a step id).
 //   review: true pauses after the step until the person presses Continue.
@@ -18,7 +20,7 @@ import readline from "node:readline";
 import { randomUUID } from "node:crypto";
 import { runClaude, baseRules, defaultModel } from "./claude-run.mjs";
 
-const opt = { json: false, file: "", runDir: "", space: "", step: false, model: defaultModel() };
+const opt = { json: false, file: "", runDir: "", space: "", step: false, model: defaultModel(), previous: "", unattended: false };
 const argv = process.argv.slice(2);
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i];
@@ -28,6 +30,8 @@ for (let i = 0; i < argv.length; i++) {
   else if (a === "--space") opt.space = argv[++i];
   else if (a === "--step") opt.step = true;
   else if (a === "--model") opt.model = argv[++i];
+  else if (a === "--previous") opt.previous = argv[++i]; // an earlier run's folder, to mark what is new
+  else if (a === "--unattended") opt.unattended = true; // a scheduled run: nobody is watching
 }
 if (!opt.file || !opt.runDir) {
   console.error("usage: tandem-sequence.mjs --file sequence.json --run-dir DIR [--space NAME] [--step]");
@@ -110,7 +114,7 @@ let started = false;
 const results = []; // {step, kind, summary, items, passed}
 let lastItems = [];
 
-const overview = steps.map((s, i) => `${i + 1}. ${s.kind === "each" ? "[for each item] " : s.kind === "if" ? "[check] " : ""}${s.text}`).join("\n");
+const overview = steps.map((s, i) => `${i + 1}. ${s.kind === "each" ? "[for each item] " : s.kind === "if" ? "[check] " : s.kind === "you" ? "[the person does this, not you] " : ""}${s.text}`).join("\n");
 const rules = `${baseRules(space)}
 - You are running an automated job (a Sequence) step by step. Do only the step you are given, on your own, without asking questions: make reasonable choices and mention assumptions in the summary.
 - If a step needs something only the person can do (a password, a payment, sending or posting), do not do it: say so in the summary and set passed to false.
@@ -150,6 +154,12 @@ function target(where, index) {
 
 async function runStep(s, i) {
   const n = `Step ${i + 1} of ${steps.length}`;
+  if (s.kind === "you") {
+    await waitHere("review", `Your turn: ${s.text}\nPress Take over to use the Space; press Hand back when you are done and the run continues.${opt.unattended ? " (This scheduled run is waiting for you.)" : ""}`);
+    if (stopping) return { summary: "Stopped.", items: [] };
+    started && say("info", "Thanks, continuing.");
+    return { summary: `Done by you: ${s.text}`, items: [] };
+  }
   if (s.kind === "each") {
     const list = lastItems.slice(0, MAX_ITEMS);
     if (!list.length) {
@@ -232,19 +242,34 @@ while (i < steps.length && !stopping) {
   }
   i = next;
   if (i < steps.length && !stopping) {
-    if (s.review) await waitHere("review", `Step ${rec.step} is done. Look at its result, then press Continue.`);
+    if (s.review) await waitHere("review", `Step ${rec.step} is done. Look at its result, then press Continue.${opt.unattended ? " (This scheduled run is waiting for you.)" : ""}`);
     else if (mode === "step") await waitHere("paused", "Step done. Press Step for the next one, or Continue to run the rest.");
   }
 }
 
 // ---- results ----
 fs.writeFileSync(path.join(opt.runDir, "result.json"), JSON.stringify({ name: flow.name, space, finished: !failure && !stopping, steps: results }, null, 2));
+// Mark rows that were not in the previous run's final list.
+let newCount = null;
+if (lastItems.length && opt.previous) {
+  try {
+    const prev = JSON.parse(fs.readFileSync(path.join(opt.previous, "result.json"), "utf8"));
+    const prevItems = [...(prev.steps || [])].reverse().find((r) => r.items?.length)?.items || [];
+    const key = (o) => String(o.url || o.link || o.href || o.title || o.name || JSON.stringify(o)).trim().toLowerCase();
+    const seen = new Set(prevItems.map(key));
+    newCount = 0;
+    for (const o of lastItems) {
+      o.new_since_last_run = seen.has(key(o)) ? "no" : "yes";
+      if (o.new_since_last_run === "yes") newCount++;
+    }
+  } catch {}
+}
 if (lastItems.length) {
   const cols = [...new Set(lastItems.flatMap((o) => Object.keys(o)))];
   const cell = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
   fs.writeFileSync(path.join(opt.runDir, "result.csv"), [cols.map(cell).join(","), ...lastItems.map((o) => cols.map((c) => cell(o[c])).join(","))].join("\n") + "\n");
 }
-const summary = [`${flow.name}`, ...results.map((r) => `Step ${r.step}: ${r.summary}`), failure || (stopping ? "Stopped by you." : "Finished.")].join("\n");
+const summary = [`${flow.name}`, ...results.map((r) => `Step ${r.step}: ${r.summary}`), ...(newCount != null ? [`${newCount} of ${lastItems.length} rows are new since the last run.`] : []), failure || (stopping ? "Stopped by you." : "Finished.")].join("\n");
 fs.writeFileSync(path.join(opt.runDir, "summary.txt"), summary + "\n");
 
 flow.current = null;
@@ -252,5 +277,5 @@ flow.state = failure ? "failed" : stopping ? "stopped" : "done";
 sendFlow();
 if (failure) say("error", failure);
 else if (stopping) say("error", "Stopped.");
-else say("done", `${results[results.length - 1]?.summary || "Finished."}${lastItems.length ? ` Saved ${lastItems.length} rows to result.csv.` : ""} Results are in the run folder.`);
+else say("done", `${results[results.length - 1]?.summary || "Finished."}${lastItems.length ? ` Saved ${lastItems.length} rows to result.csv${newCount != null ? ` (${newCount} new since the last run)` : ""}.` : ""} Results are in the run folder.`);
 process.exit(failure ? 1 : 0);

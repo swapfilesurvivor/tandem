@@ -1,5 +1,5 @@
 // Tandem: a Linux browser where you and your AI agents browse side by side.
-import { app, BrowserWindow, WebContentsView, ipcMain, session, webContents, Menu, shell } from "electron";
+import { app, BrowserWindow, WebContentsView, ipcMain, session, webContents, Menu, shell, Notification } from "electron";
 import path from "node:path";
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -430,6 +430,11 @@ function registerIpc() {
     if (s && s.ownership === "agent" && !permissionWaits.has(id)) {
       s.control = "agent";
       s.controlReason = null;
+      // handing back during a Sequence's "You do this" step means the person is done
+      const c = chats.get(s.name);
+      const f = c?.flow;
+      const step = f?.steps.find((st) => st.id === f.current);
+      if (c?.proc?.stdin && f?.state === "review" && step?.kind === "you") c.proc.stdin.write("continue\n");
       pushUi();
     }
   });
@@ -577,7 +582,7 @@ function startAgent(chat, name, args, { showOnStart = true, stdin = false } = {}
         if (ev.type === "flow") {
           chat.flow = ev.flow;
           const seq = sequences.find((q) => q.id === chat.seqId);
-          if (seq) seq.lastRun = { dir: ev.flow.runDir, state: ev.flow.state, when: chat.started };
+          if (seq) recordRun(seq, { dir: ev.flow.runDir, state: ev.flow.state, when: chat.started, scheduled: Boolean(chat.scheduled) });
           pushUi();
           continue;
         }
@@ -600,7 +605,10 @@ function startAgent(chat, name, args, { showOnStart = true, stdin = false } = {}
   proc.on("close", (code) => {
     chat.proc = null;
     if (code && code !== 0 && err.trim()) chat.messages.push({ role: "agent", type: "error", text: err.trim().split("\n").slice(-3).join(" ") });
-    if (chat.seqId) saveSequences();
+    if (chat.seqId) {
+      saveSequences();
+      finishedRun(chat, name);
+    }
     const sp = [...state.spaces.values()].find((x) => x.name === name);
     if (sp) sp.agentState = "Waiting for you";
     pushUi();
@@ -623,23 +631,39 @@ function saveSequences() {
 }
 function sequencesForUi() {
   const running = new Map([...chats.entries()].filter(([, c]) => c.seqId && c.proc).map(([n, c]) => [c.seqId, n]));
-  return sequences.map((q) => ({ ...q, running: running.get(q.id) || null }));
+  return sequences.map((q) => {
+    const due = q.schedule && q.schedule.mode !== "off" ? nextDue(q.schedule, new Date(q.lastScheduledAt || q.scheduleSince || Date.now())) : null;
+    return { ...q, running: running.get(q.id) || null, nextRun: due ? due.toISOString() : null };
+  });
 }
 const slug = (t) => String(t).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 30) || "sequence";
 const cleanStep = (st) => ({
   id: String(st.id || Math.random().toString(36).slice(2, 8)).replace(/[^a-z0-9]/gi, "").slice(0, 12),
-  kind: ["do", "each", "if"].includes(st.kind) ? st.kind : "do",
+  kind: ["do", "each", "if", "you"].includes(st.kind) ? st.kind : "do",
   text: String(st.text || "").slice(0, 2000),
   review: Boolean(st.review),
   ...(st.kind === "if" ? { yes: String(st.yes || "next"), no: String(st.no || "skip") } : {}),
 });
+
+function cleanSchedule(sch) {
+  const mode = ["off", "daily", "weekdays", "weekly", "hourly"].includes(sch?.mode) ? sch.mode : "off";
+  const time = /^\d{2}:\d{2}$/.test(sch?.time || "") ? sch.time : "09:00";
+  return { mode, time, day: Math.min(6, Math.max(0, Number(sch?.day ?? 1) || 0)), hours: Math.min(24, Math.max(1, Number(sch?.hours) || 4)) };
+}
 
 function seqSave(input) {
   const q = {
     id: String(input.id || Date.now().toString(36)).replace(/[^a-z0-9]/gi, ""),
     name: String(input.name || "Untitled sequence").trim().slice(0, 80) || "Untitled sequence",
     steps: (input.steps || []).map(cleanStep).filter((st) => st.text.trim()),
+    schedule: cleanSchedule(input.schedule),
   };
+  const old = sequences.find((x) => x.id === q.id);
+  // a new or changed schedule counts from now, so it does not fire for times already past
+  if (JSON.stringify(old?.schedule || null) !== JSON.stringify(q.schedule)) {
+    q.scheduleSince = new Date().toISOString();
+    q.lastScheduledAt = null;
+  }
   const i = sequences.findIndex((x) => x.id === q.id);
   if (i >= 0) sequences[i] = { ...sequences[i], ...q };
   else sequences.push(q);
@@ -648,7 +672,76 @@ function seqSave(input) {
   return q.id;
 }
 
-function seqRun({ id, stepMode }) {
+function recordRun(seq, run) {
+  seq.runs = (seq.runs || []).filter((r) => r.dir !== run.dir);
+  seq.runs.unshift(run);
+  seq.runs = seq.runs.slice(0, 20);
+  seq.lastRun = run;
+}
+
+// After a run ends: tell the person (for scheduled runs, or when they are looking elsewhere),
+// and close the Space of a scheduled run that finished cleanly.
+function finishedRun(chat, name) {
+  const q = sequences.find((x) => x.id === chat.seqId);
+  const f = chat.flow;
+  if (!q || !f) return;
+  const last = [...chat.messages].reverse().find((m) => m.type === "done" || m.type === "error");
+  const sp = [...state.spaces.values()].find((x) => x.name === name);
+  const watching = sp && state.activeSpaceId === sp.id && win?.isFocused();
+  if ((chat.scheduled || !watching) && Notification.isSupported()) {
+    const n = new Notification({
+      title: `${q.name}: ${f.state === "done" ? "finished" : f.state}`,
+      body: String(last?.text || "").slice(0, 200),
+    });
+    n.on("click", () => {
+      if (f.runDir) shell.openPath(f.runDir);
+    });
+    n.show();
+  }
+  if (chat.scheduled && f.state === "done" && sp && state.activeSpaceId !== sp.id) {
+    closeSpace(sp);
+    chats.delete(name);
+    pushUi();
+  }
+}
+
+// ---- schedules ----
+// schedule: {mode: "off"|"daily"|"weekdays"|"weekly"|"hourly", time: "HH:MM", day: 0-6, hours: N}
+function nextDue(sch, after) {
+  if (!sch || sch.mode === "off" || !sch.mode) return null;
+  if (sch.mode === "hourly") return new Date(after.getTime() + Math.max(1, Number(sch.hours) || 1) * 3600e3);
+  const [hh, mm] = String(sch.time || "09:00").split(":").map(Number);
+  for (let d = 0; d <= 8; d++) {
+    const c = new Date(after);
+    c.setDate(c.getDate() + d);
+    c.setHours(hh || 0, mm || 0, 0, 0);
+    if (c <= after) continue;
+    const wd = c.getDay();
+    if (sch.mode === "weekdays" && (wd === 0 || wd === 6)) continue;
+    if (sch.mode === "weekly" && wd !== Number(sch.day ?? 1)) continue;
+    return c;
+  }
+  return null;
+}
+function scheduleTick() {
+  const now = new Date();
+  for (const q of sequences) {
+    if (!q.schedule || q.schedule.mode === "off") continue;
+    const since = new Date(q.lastScheduledAt || q.scheduleSince || now.toISOString());
+    const due = nextDue(q.schedule, since);
+    if (!due || due > now) continue;
+    q.lastScheduledAt = now.toISOString();
+    saveSequences();
+    // a run missed while Tandem was closed still happens if it is less than 12 hours late
+    if (now - due < 12 * 3600e3) {
+      const r = seqRun({ id: q.id, scheduled: true });
+      if (!r.ok) console.warn(`tandem: scheduled run of "${q.name}" skipped: ${r.message}`);
+    }
+  }
+  pushUi();
+}
+
+function seqRun({ id, stepMode, scheduled = false }) {
   const q = sequences.find((x) => x.id === id);
   if (!q || !q.steps.length) return { ok: false, message: "This sequence has no steps yet." };
   if ([...chats.values()].some((c) => c.seqId === id && c.proc)) return { ok: false, message: "It is already running." };
@@ -657,11 +750,15 @@ function seqRun({ id, stepMode }) {
   fs.mkdirSync(runDir, { recursive: true });
   fs.writeFileSync(path.join(runDir, "sequence.json"), JSON.stringify(q, null, 2));
   const name = `seq-${slug(q.name).slice(0, 16)}-${new Date().toISOString().slice(11, 19).replace(/:/g, "")}`;
-  const chat = { messages: [{ role: "user", type: "user", text: `Run sequence "${q.name}"${stepMode ? " one step at a time" : ""}` }], proc: null, agent: "sequence", seqId: id, flow: null, started: new Date().toISOString() };
+  const chat = { messages: [{ role: "user", type: "user", text: scheduled ? `Scheduled run of "${q.name}"` : `Run sequence "${q.name}"${stepMode ? " one step at a time" : ""}` }], proc: null, agent: "sequence", seqId: id, flow: null, scheduled, started: new Date().toISOString() };
   chats.set(name, chat);
   const args = [path.join(here, "..", "agent", "tandem-sequence.mjs"), "--json", "--file", path.join(runDir, "sequence.json"), "--run-dir", runDir, "--space", name];
   if (stepMode) args.push("--step");
-  startAgent(chat, name, args, { stdin: true });
+  if (scheduled) args.push("--unattended");
+  const prev = [...(q.runs || []), q.lastRun].filter(Boolean).find((r) => r.state === "done" && r.dir && fs.existsSync(path.join(r.dir, "result.json")));
+  if (prev) args.push("--previous", prev.dir);
+  // a scheduled run works in the background; a run you started is shown so you can watch
+  startAgent(chat, name, args, { stdin: true, showOnStart: !scheduled });
   return { ok: true, space: name };
 }
 
@@ -893,6 +990,7 @@ app.whenReady().then(async () => {
   Menu.setApplicationMenu(null);
   state = new State(app.getPath("userData"));
   loadSequences();
+  setInterval(scheduleTick, 30 * 1000);
   browserApi.state = state;
   registerIpc();
   createWindows();

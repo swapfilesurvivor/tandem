@@ -138,6 +138,7 @@
                 <option value="do">Do this</option>
                 <option value="each">For each item from the last list</option>
                 <option value="if">Check (if): decide yes or no</option>
+                <option value="you">You do this (pause for me: sign in, pay…)</option>
               </select>
             </label>
             <div id="seq-branch" hidden>
@@ -151,6 +152,28 @@
               <span class="spacer"></span>
               <button type="button" id="seq-del-step" class="ghost danger">Delete step</button>
             </div>
+          </div>
+          <div id="seq-sched">
+            <div class="sub-label">Schedule</div>
+            <div class="row wrap">
+              <select id="sch-mode">
+                <option value="off">Only when I press Run</option>
+                <option value="daily">Every day</option>
+                <option value="weekdays">Every weekday (Mon to Fri)</option>
+                <option value="weekly">Every week</option>
+                <option value="hourly">Every few hours</option>
+              </select>
+              <select id="sch-day">
+                <option value="1">on Monday</option><option value="2">on Tuesday</option><option value="3">on Wednesday</option><option value="4">on Thursday</option><option value="5">on Friday</option><option value="6">on Saturday</option><option value="0">on Sunday</option>
+              </select>
+              <label id="sch-time-wrap">at <input id="sch-time" type="time" value="09:00"></label>
+              <label id="sch-hours-wrap">every <input id="sch-hours" type="number" min="1" max="24" value="4"> hours</label>
+            </div>
+            <p id="sch-note" class="hint"></p>
+          </div>
+          <div id="seq-runs-wrap">
+            <div class="sub-label">Past runs</div>
+            <ul id="seq-runs"></ul>
           </div>
           <p class="hint">Claude runs the steps in its own Agent Space and decides the clicks itself. It stops only for passwords, payments, or sending, posting and deleting. Each run saves its results (a table and a summary) to Documents/Tandem Sequences.</p>
         </div>

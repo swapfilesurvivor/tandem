@@ -89,8 +89,14 @@ The sidebar has an **Agent** chat. Type a task ("find the founding year of
 Y Combinator on Wikipedia") and a local model, Qwen 3 VL 8B through
 [Ollama](https://ollama.com), opens its own Agent Space and works there. Its
 thoughts, notes and actions stream into the chat, and its answer lands there
-too. Send a follow-up to keep going in the same Space. Nothing leaves your
-computer.
+too. Send a follow-up to keep going in the same Space. The model runs on your
+computer; the only thing sent out is its web searches (below).
+
+Before it acts, Qwen researches the task: it writes a Google search, reads the
+results (and Google's AI overview when there is one) in a short-lived tab of its
+Space, and turns them into a step-by-step plan shown in the chat. It follows the
+plan one step at a time, can search again mid-task, and makes a new plan when
+stuck. Use `--no-plan` to skip this.
 
 Needs Ollama running with the model pulled:
 
@@ -104,11 +110,14 @@ The same agent runs from a terminal:
 agent/tandem-qwen.mjs "search Wikipedia for Y Combinator and tell me who founded it"
 ```
 
-Options: `--model`, `--steps` (default 25), `--start <url>`, `--close`.
+Options: `--model`, `--steps` (default 25), `--start <url>`, `--close`, `--no-plan`.
 
-What it can do: open pages, click, type and press keys, scroll, go back,
-read a page's text or the HTML of one part, act by CSS selector, open and
-switch tabs, and take a screenshot when the text is not enough. It stops and
+What it can do: open pages, click (by element, by visible text or by CSS
+selector), type and press keys, scroll, go back, read a page's text or the HTML
+of one part, search the web, and take a screenshot when the text is not
+enough. When a click opens a new tab (a sign-in page, a popup) it follows it,
+and it knows which tab opened which. If an element's number goes stale on a
+page that keeps redrawing, it finds the element again by its role and name. It stops and
 asks you before passwords, payments, buying, posting, sending or deleting.
 An orange agent cursor shows where it points; your own mouse never moves.
 

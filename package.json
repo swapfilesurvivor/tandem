@@ -1,6 +1,6 @@
 {
   "name": "tandem-browser",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "A Linux browser where you and your AI agents browse side by side, each agent in its own Space.",
   "type": "module",
   "main": "app/main.js",

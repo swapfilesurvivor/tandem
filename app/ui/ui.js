@@ -155,7 +155,7 @@ function renderChat() {
       : "Type a task. Qwen (on this computer) opens its own Agent Space, works there, and answers here. You can watch it and take over any time."));
   }
   for (const m of c.messages) {
-    const icon = { action: "→ ", note: "📝 ", ask: "✋ ", done: "", error: "", thought: "" }[m.type] ?? "";
+    const icon = { action: "→ ", note: "📝 ", ask: "✋ ", done: "", error: "", thought: "", plan: "🗺 Plan\n", search: "🔎 " }[m.type] ?? "";
     log.append(el("div", "msg " + (m.role === "user" ? "user" : m.type), icon + m.text));
   }
   log.scrollTop = log.scrollHeight;

@@ -16,7 +16,7 @@ const OLLAMA = process.env.OLLAMA_HOST ? `http://${process.env.OLLAMA_HOST.repla
 
 // ---- arguments -----------------------------------------------------------------
 const args = process.argv.slice(2);
-const opt = { model: "qwen3-vl:8b-instruct", steps: 25, start: "https://duckduckgo.com", keep: true, json: false, space: null, cont: false, context: "", finish: true };
+const opt = { plan: true, model: "qwen3-vl:8b-instruct", steps: 25, start: "https://duckduckgo.com", keep: true, json: false, space: null, cont: false, context: "", finish: true };
 const goalParts = [];
 for (let i = 0; i < args.length; i++) {
   const a = args[i];
@@ -28,7 +28,8 @@ for (let i = 0; i < args.length; i++) {
   else if (a === "--space") opt.space = args[++i];
   else if (a === "--continue") opt.cont = true; // keep working in --space, from its current page
   else if (a === "--context") opt.context = args[++i] || "";
-  else if (a === "--no-finish") opt.finish = false; // leave the Space with the agent for follow-ups
+  else if (a === "--no-finish") opt.finish = false;
+  else if (a === "--no-plan") opt.plan = false; // skip the research-and-plan stage // leave the Space with the agent for follow-ups
   else if (a === "-h" || a === "--help") {
     console.log(`Usage: tandem-qwen [--model NAME] [--steps N] [--start URL] [--close] "goal"
 
@@ -52,7 +53,7 @@ const space = opt.space || `qwen-${new Date().toISOString().slice(11, 19).replac
 function say(type, text) {
   if (opt.json) process.stdout.write(JSON.stringify({ type, text }) + "\n");
   else {
-    const icon = { thought: "💭", action: "   →", note: "   📝", error: "   ✗", done: "\n✅ Done:", ask: "\n✋ Needs you:", info: "" }[type] ?? "";
+    const icon = { thought: "💭", action: "   →", note: "   📝", error: "   ✗", done: "\n✅ Done:", ask: "\n✋ Needs you:", info: "", plan: "🗺  Plan:\n", search: "🔎" }[type] ?? "";
     console.log(`${icon} ${text}`.trim() ? `${icon} ${text}` : text);
   }
 }
@@ -91,7 +92,13 @@ out.label = page.label;
 try {
   out.url = await page.url();
   out.title = await page.title();
-  out.snapshot = await page.snapshot();
+  out.snapshot = await page.snapshot({ scope: "full_page" });
+  // Pages built by JavaScript (Workday, many sign-in pages) report "loaded" before
+  // their content exists: wait a little for it instead of reporting a blank page.
+  for (let i = 0; i < 6 && out.snapshot.split(String.fromCharCode(10)).filter((l) => l.includes("[ref=")).length < 3; i++) {
+    await page.waitForTimeout(1000);
+    out.snapshot = await page.snapshot({ scope: "full_page" });
+  }
 } catch (e) {
   out.snapshot = "(could not read the page: " + String(e?.message || e).split(String.fromCharCode(10))[0] + ")";
 }
@@ -129,14 +136,17 @@ function runCli(script) {
 
 // ---- the model -------------------------------------------------------------------
 const SYSTEM = `You control a web browser to reach the user's goal. Each turn you get the
-current page as an accessibility snapshot: one element per line, indented, like
+current page as an accessibility snapshot of the WHOLE page (not only what is on screen, so
+you rarely need to scroll to find something): one element per line, indented, like
   button "Search" [ref=4, ...]
   textbox "Email" value="..." [ref=7]
 Refs are the numbers in [ref=N]. Reply with ONE JSON object and nothing else:
 {"thought": "short reasoning", "note": "facts found so far (optional)", "action": "...", ...}
 Actions:
   {"action":"goto","url":"https://..."}             open an address
-  {"action":"click","ref":N}                          click an element
+  {"action":"click","ref":N}                          click an element from the snapshot
+  {"action":"click","text":"Sign In"}                 click the element showing this text (good for
+                                                      buttons and links on pages that keep changing)
   {"action":"fill","ref":N,"text":"..."}              replace a field's text
   {"action":"fill","ref":N,"text":"...","enter":true} fill then press Enter (to search)
   {"action":"press","key":"Enter"}                    press a key (Enter, Escape, Tab, PageDown)
@@ -146,17 +156,25 @@ Actions:
                                                       way to find facts; no need to scroll)
   {"action":"read","what":"html","selector":"form"}   read the HTML of part of the page (a CSS selector),
                                                       e.g. to find field names or ids for filling
-  {"action":"click","selector":"css selector"}        click by CSS selector (from read html)
+  {"action":"click","selector":"css selector"}        click by plain CSS selector (from read html)
   {"action":"fill","selector":"#email","text":"..."}  fill by CSS selector
   {"action":"new_tab","url":"https://..."}            open a new tab and work in it
   {"action":"switch_tab","label":"p1"}                work in another open tab (labels in TABS)
   {"action":"look"}                                   get a screenshot of the page, when the text
                                                       snapshot is not enough (images, charts, layout,
                                                       captchas, "what does it look like")
+  {"action":"search","query":"..."}                   look something up on the web (Google) without
+                                                      leaving the page, e.g. "where is the sign in on X"
+  {"action":"replan","why":"..."}                     the PLAN is wrong or you are stuck: make a new one
   {"action":"done","answer":"..."}                    goal reached; answer the user plainly
   {"action":"ask","question":"..."}                   stop and ask the user
+Add "step_done": true to your reply when the page shows the current PLAN step is finished;
+your action is then for the next step.
 Rules:
-- Use only refs that appear in the latest snapshot.
+- Follow the PLAN one step at a time.
+- Refs exist only in the latest snapshot. "read" results have no refs: to click something you found
+  by reading, use {"action":"click","text":"..."} with its visible text.
+- CSS selectors are plain CSS: no :contains() or other made-up pseudo-classes.
 - Prefer search boxes and visible links over guessing URLs, but goto is fine for well-known sites.
 - If the page does not change after an action, try something different.
 - Never type passwords, card numbers or personal data, never buy, post, send or delete:
@@ -228,23 +246,64 @@ function passwordHint(st) {
     : "";
 }
 
-function trimSnapshot(s, max = 9000) {
+function trimSnapshot(s, max = 12000) {
   if (!s) return "(empty)";
-  return s.length > max ? s.slice(0, max) + "\n... (snapshot cut; scroll for more)" : s;
+  return s.length > max ? s.slice(0, max) + "\n... (snapshot cut here; use read text or search the page for the rest)" : s;
 }
 
-function actionScript(a) {
-  const ref = (n) => (a.selector ? JSON.stringify("css=" + String(a.selector)) : JSON.stringify("@" + Number(n)));
+// The stable locator the snapshot gives an element ([ref=N, loc=role:link[name="..."]]).
+function locFor(snapshot, ref) {
+  const line = String(snapshot || "").split("\n").find((l) => new RegExp(`\\[ref=${Number(ref)}[,\\]]`).test(l));
+  const m = line && /loc=(.*)\]\s*$/.exec(line);
+  return m ? m[1] : null;
+}
+
+// What to try, in order, for a click or fill: the ref, then the element's stable
+// locator (refs go stale on pages that redraw), then its visible text.
+function targetsFor(a, snapshot) {
+  const out = [];
+  if (a.text && a.action === "click") {
+    const t = String(a.text).replace(/"/g, "");
+    out.push(`text="${t}"`, `text=${t}`, `text=${t} >> nth=0`);
+  }
+  if (a.selector) {
+    const sel = String(a.selector).replace(/:contains\((['"]?)(.*?)\1\)/g, ':has-text("$2")');
+    out.push("css=" + sel);
+  }
+  if (a.ref != null && !a.selector) {
+    out.push("@" + Number(a.ref));
+    const loc = locFor(snapshot, a.ref);
+    if (loc) out.push("loc=" + loc, "loc=" + loc + " >> nth=0");
+    const name = /"([^"]{2,80})"/.exec(String(snapshot || "").split("\n").find((l) => new RegExp(`\\[ref=${Number(a.ref)}[,\\]]`).test(l)) || "");
+    if (name && a.action === "click") out.push(`text="${name[1]}"`);
+  }
+  return out;
+}
+
+// Try each target until one works; only element-finding errors move on to the next.
+function tryTargets(targets, call) {
+  return `{
+  const targets = ${JSON.stringify(targets)};
+  let lastErr = null;
+  for (const t of targets) {
+    try { ${call}; out.via = t; lastErr = null; break; }
+    catch (e) { lastErr = e; if (!/ref|snapshot|match|element|selector|found|visible|strict|resolve/i.test(String(e?.message))) throw e; }
+  }
+  if (lastErr) throw lastErr;
+}`;
+}
+
+function actionScript(a, snapshot) {
   switch (a.action) {
     case "goto": {
       let url = String(a.url || "").trim();
       if (!/^[a-z]+:/i.test(url)) url = "https://" + url;
-      return `await page.goto(${JSON.stringify(url)});`;
+      return `await page.goto(${JSON.stringify(url)}, { timeout: 30000 });`;
     }
     case "click":
-      return `await page.click(${ref(a.ref)});\nawait page.waitForTimeout(700);`;
+      return tryTargets(targetsFor(a, snapshot), "await page.click(t)") + `\nawait page.waitForTimeout(700);`;
     case "fill":
-      return `await page.fill(${ref(a.ref)}, ${JSON.stringify(String(a.text ?? ""))});` +
+      return tryTargets(targetsFor(a, snapshot), `await page.fill(t, ${JSON.stringify(String(a.text ?? ""))})`) +
         (a.enter ? `\nawait page.keyboard.press("Enter");\nawait page.waitForTimeout(1500);` : "");
     case "press":
       return `await page.keyboard.press(${JSON.stringify(String(a.key || "Enter"))});\nawait page.waitForTimeout(800);`;
@@ -274,7 +333,8 @@ function actionScript(a) {
 function describe(a) {
   switch (a.action) {
     case "goto": return `goto ${a.url}`;
-    case "click": return `click ${a.selector ? a.selector : "@" + a.ref}`;
+    case "click": return `click ${a.text ? `"${a.text}"` : a.selector ? a.selector : "@" + a.ref}`;
+    case "search": return `search "${a.query}"`;
     case "fill": return `fill ${a.selector ? a.selector : "@" + a.ref} "${a.text}"${a.enter ? " + Enter" : ""}`;
     case "press": return `press ${a.key}`;
     case "scroll": return `scroll ${a.direction || "down"}`;
@@ -284,6 +344,66 @@ function describe(a) {
     case "switch_tab": return `switch to ${a.label}`;
     default: return a.action;
   }
+}
+
+// ---- research and planning ---------------------------------------------------------
+// A Google search in a short-lived tab of the agent's Space (a real browser, so
+// search engines answer it), read as text: results, "People also ask", and the
+// AI overview when Google shows one. The agent's working tab is not touched.
+async function research(query) {
+  const r = await runCli(`
+let task;
+try { task = await useTaskSpace(${JSON.stringify(space)}); } catch { task = await createTaskSpace(${JSON.stringify(space)}); }
+const p = await task.newPage();
+let text = "";
+try {
+  await p.goto("https://www.google.com/search?hl=en&q=" + encodeURIComponent(${JSON.stringify(String(query))}));
+  await p.waitForTimeout(800);
+  text = await p.evaluate(() => {
+    const main = document.querySelector("#center_col") || document.querySelector("#search") || document.body;
+    return main.innerText.replace(/\\n{2,}/g, "\\n").slice(0, 3500);
+  });
+} finally { try { await p.close(); } catch {} }
+console.log("@@STATE " + JSON.stringify({ ok: true, text }));
+`);
+  return r.ok ? r.text : `(search failed: ${r.error})`;
+}
+
+const PLAN_SYSTEM = `You plan browser tasks for an agent that controls a web browser.
+Reply with ONE JSON object and nothing else.`;
+
+// Research the goal on the web, then write a numbered plan the agent follows.
+async function makePlan(progress = "") {
+  const q = parseAction(await chat([
+    { role: "system", content: PLAN_SYSTEM },
+    { role: "user", content: `GOAL: ${goal}\n${opt.context ? `EARLIER IN THIS CHAT:\n${opt.context}\n` : ""}${progress}\nWhat ONE web search would best help plan this (the right website, where its buttons are, how its sign-in works)? Reply {"query": "..."}, or {"query": ""} if none is needed.` },
+  ]));
+  let found = "";
+  if (q?.query) {
+    say("search", `Looking up: ${q.query}`);
+    found = await research(q.query);
+  }
+  const plan = parseAction(await chat([
+    { role: "system", content: PLAN_SYSTEM },
+    { role: "user", content: `GOAL: ${goal}\n${opt.context ? `EARLIER IN THIS CHAT:\n${opt.context}\n` : ""}${progress}
+${found ? `WEB SEARCH RESULTS for "${q.query}":\n${found}\n` : ""}
+Write a short plan (3 to 8 steps) the browser agent will follow. Each step is one thing to do on a page and how to tell it worked.
+Use facts from the search results: the exact website address, the names of buttons and links. The agent never types passwords: a sign-in step ends with the user signing in.
+Reply {"start_url": "https://... (the best first page)", "steps": ["...", "..."], "facts": ["useful facts from the search, short"]}` },
+  ]));
+  if (!plan?.steps?.length) return null;
+  return {
+    start: typeof plan.start_url === "string" && /^https?:\/\//.test(plan.start_url) ? plan.start_url : null,
+    steps: plan.steps.slice(0, 8).map((t) => ({ text: String(t), done: false })),
+    facts: (plan.facts || []).slice(0, 6).map(String),
+  };
+}
+
+function planText(plan) {
+  if (!plan) return "";
+  const cur = plan.steps.findIndex((st) => !st.done);
+  const lines = plan.steps.map((st, i) => `  ${st.done ? "✓" : i === cur ? "▶" : " "} ${i + 1}. ${st.text}`);
+  return `PLAN (▶ = the step you are on):\n${lines.join("\n")}\n${plan.facts.length ? `FACTS FROM RESEARCH: ${plan.facts.join(" | ")}\n` : ""}`;
 }
 
 // ---- main loop ---------------------------------------------------------------------
@@ -298,17 +418,28 @@ async function main() {
     return 1;
   }
 
+  say("info", `▶ ${opt.model} in Agent Space "${space}": ${goal}`);
+  let plan = opt.plan ? await makePlan() : null;
+  if (plan) say("plan", plan.steps.map((st, i) => `${i + 1}. ${st.text}`).join("\n"));
+  const startUrl = plan?.start || opt.start;
   const first = opt.cont ? await round("") : await runCli(`
-const task = await createTaskSpace(${JSON.stringify(space)});
+let task;
+try { task = await useTaskSpace(${JSON.stringify(space)}); } catch { task = await createTaskSpace(${JSON.stringify(space)}); }
 const page = task.page("p1");
-await page.goto(${JSON.stringify(opt.start)});
-console.log("@@STATE " + JSON.stringify({ ok: true, url: await page.url(), title: await page.title(), snapshot: await page.snapshot() }));
+let loadNote = "";
+try { await page.goto(${JSON.stringify(startUrl)}, { timeout: 30000 }); }
+catch (e) { loadNote = "The first page loaded slowly or not fully: " + String(e?.message || e).split(String.fromCharCode(10))[0].slice(0, 160); }
+let snap = await page.snapshot({ scope: "full_page" });
+for (let i = 0; i < 6 && snap.split(String.fromCharCode(10)).filter((l) => l.includes("[ref=")).length < 3; i++) {
+  await page.waitForTimeout(1000);
+  snap = await page.snapshot({ scope: "full_page" });
+}
+console.log("@@STATE " + JSON.stringify({ ok: true, note: loadNote || undefined, url: await page.url(), title: await page.title(), snapshot: snap }));
 `);
   if (!first.ok) {
     say("error", first.fatal ? "Tandem is not running. Start it with: tandem-browser open" : `Could not start: ${first.error}`);
     return 1;
   }
-  say("info", `▶ ${opt.model} in Agent Space "${space}": ${goal}`);
 
   const history = [];
   let pendingImage = null;
@@ -321,12 +452,20 @@ console.log("@@STATE " + JSON.stringify({ ok: true, url: await page.url(), title
     const last3 = history.slice(-3).map((h) => h.split(" → ")[0]);
     const prevTurn = history.slice(-4).filter((h) => h.startsWith("switch to")).length >= 2
       ? "\nYou are switching tabs back and forth. Check NOTES and finish the goal." : "";
-    const repeatHint = last3.length === 3 && new Set(last3).size === 1
-      ? "\nYou have repeated the same action 3 times. Do something different (read text, another link, go back, or answer)."
+    const lastTwo = history.slice(-2);
+    const unreachable = lastTwo.length === 2 && lastTwo.every((h) => h.startsWith("goto ") && /FAILED: .*(timed out|ERR_)/.test(h)) && lastTwo[0].split(" → ")[0] === lastTwo[1].split(" → ")[0]
+      ? "\nThat address did not load twice in a row: the site is not reachable right now. Do not try it again. Use search to find another address for what you need (for example the site's careers or sign-in page on another domain), or ask the user."
       : "";
+    const reads = history.slice(-2).filter((h) => h.startsWith("read ")).length === 2
+      ? '\nYou have read the page twice already. To click something you saw in the text, use {"action":"click","text":"<its exact visible text>"} now.'
+      : "";
+    const repeatHint = reads || unreachable || (last3.length === 3 && new Set(last3).size === 1
+      ? "\nYou have repeated the same action 3 times. Do something different (read text, another link, go back, or answer)."
+      : "");
     const recent = history.slice(-8).map((h, i) => `${i + 1}. ${h}`).join("\n") || "(none yet)";
     const user = `${opt.context ? `EARLIER IN THIS CHAT:\n${opt.context}\n\n` : ""}GOAL: ${goal}
 
+${planText(plan)}
 NOTES: ${notes.length ? notes.join(" | ") : "(none)"}
 
 STEPS SO FAR:
@@ -361,13 +500,31 @@ Reply with one JSON action.`;
       say("note", a.note.trim());
     }
 
+    if (a.step_done && plan) {
+      const cur = plan.steps.find((st) => !st.done);
+      if (cur) { cur.done = true; say("info", `✓ step done: ${cur.text}`); }
+    }
+    if (a.action === "search") {
+      say("search", `Looking up: ${a.query}`);
+      lastRead = `RESULTS FOR "${a.query}":\n${await research(a.query || goal)}`;
+      history.push(`search "${a.query}" → results shown below`);
+      continue;
+    }
+    if (a.action === "replan") {
+      say("info", `Replanning: ${a.why || "stuck"}`);
+      const progress = `PROGRESS SO FAR (current page: ${state.title} — ${state.url}):\n${history.slice(-8).join("\n")}\nThe old plan did not work${a.why ? ` (${a.why})` : ""}.`;
+      plan = (await makePlan(progress)) || plan;
+      if (plan) say("plan", plan.steps.map((st, i) => `${i + 1}. ${st.text}`).join("\n"));
+      history.push(`replan → new plan`);
+      continue;
+    }
     if (a.action === "done" || a.action === "ask") {
       const text = a.answer || a.question || "";
       say(a.action, text);
       await finish();
       return 0;
     }
-    const body = actionScript(a);
+    const body = actionScript(a, state.snapshot);
     if (!body) {
       history.push(`unknown action ${JSON.stringify(a.action)}`);
       say("error", `unknown action ${a.action}`);

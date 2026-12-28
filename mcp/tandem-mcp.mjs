@@ -69,7 +69,7 @@ ${body}
 try { await page.waitForLoadState("domcontentloaded", { timeout: 8000 }); } catch {}
 out.label = page.label;
 try { out.url = await page.url(); out.title = await page.title(); } catch {}
-${snapshot ? `try { out.snapshot = await page.snapshot(); } catch (e) { out.snapshot = "(could not read the page: " + String(e?.message || e).split(String.fromCharCode(10))[0] + ")"; }` : ""}
+${snapshot ? `try { out.snapshot = await page.snapshot({ scope: "full_page" }); } catch (e) { out.snapshot = "(could not read the page: " + String(e?.message || e).split(String.fromCharCode(10))[0] + ")"; }` : ""}
 try { out.tabs = (await task.tabs()).filter((t) => t.label).map((t) => t.label + ' "' + (t.title || "").slice(0, 60) + '"'); } catch {}
 console.log("@@STATE " + JSON.stringify(out));
 `;

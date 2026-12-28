@@ -1,0 +1,71 @@
+{
+  "name": "tandem-browser",
+  "version": "0.1.0",
+  "description": "A Linux browser where you and your AI agents browse side by side, each agent in its own Space.",
+  "type": "module",
+  "main": "app/main.js",
+  "bin": {
+    "tandem-browser": "cli/tandem-browser.mjs"
+  },
+  "scripts": {
+    "start": "electron .",
+    "build:sdk": "node scripts/build-sdk.mjs",
+    "test": "node --test test/",
+    "dist": "node scripts/build-sdk.mjs && electron-builder --linux AppImage deb"
+  },
+  "license": "MIT",
+  "devDependencies": {
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0"
+  },
+  "dependencies": {
+    "ws": "^8.23.4"
+  },
+  "author": "Tandem contributors",
+  "homepage": "https://github.com/swapfilesurvivor/tandem",
+  "build": {
+    "appId": "app.tandem.browser",
+    "productName": "Tandem",
+    "asar": false,
+    "files": [
+      "app/**",
+      "agent/**",
+      "mcp/**",
+      "cli/**",
+      "sdk/**",
+      "skill/**",
+      "assets/**",
+      "package.json",
+      "LICENSE",
+      "THIRD_PARTY_NOTICES.md"
+    ],
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "icon": "assets/icon-512.png",
+      "category": "Network",
+      "executableName": "tandem",
+      "desktop": {
+        "entry": {
+          "Name": "Tandem",
+          "Comment": "Browse side by side with your AI agents",
+          "Categories": "Network;WebBrowser;",
+          "MimeType": "x-scheme-handler/http;x-scheme-handler/https;text/html;"
+        }
+      },
+      "maintainer": "Tandem contributors"
+    },
+    "artifactName": "Tandem-${version}-${arch}.${ext}",
+    "deb": {
+      "depends": [
+        "libgtk-3-0",
+        "libnss3",
+        "libxss1",
+        "libasound2t64 | libasound2"
+      ]
+    }
+  },
+  "desktopName": "tandem.desktop"
+}

@@ -1,0 +1,796 @@
+// Tandem: a Linux browser where you and your AI agents browse side by side.
+import { app, BrowserWindow, WebContentsView, ipcMain, session, webContents, Menu } from "electron";
+import path from "node:path";
+import fs from "node:fs";
+import { fileURLToPath } from "node:url";
+import { State, EgoError } from "./state.js";
+import { startBridge } from "./bridge.js";
+import { installSkill } from "./skill-install.js";
+import { spawn } from "node:child_process";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+
+// `Tandem.AppImage --cli ...` runs the tandem-browser command instead of the browser.
+if (process.argv.includes("--cli")) {
+  const i = process.argv.indexOf("--cli");
+  process.argv = [process.argv[0], path.join(here, "..", "cli", "tandem-browser.mjs"), ...process.argv.slice(i + 1)];
+  app.dock?.hide?.();
+  try {
+    await import("../cli/tandem-browser.mjs");
+  } catch (e) {
+    console.error(e?.stack || e);
+    process.exitCode = 1;
+  }
+  // The CLI sets exitCode when its work settles; leave once stdout drains.
+  const done = () => process.stdout.write("", () => app.exit(process.exitCode ?? 0));
+  setInterval(() => { if (process.exitCode !== undefined) done(); }, 50);
+  await new Promise(() => {});
+}
+const VERSION = JSON.parse(fs.readFileSync(path.join(here, "..", "package.json"), "utf8")).version;
+
+app.setName("Tandem");
+app.commandLine.appendSwitch("remote-debugging-port", "0");
+app.commandLine.appendSwitch("remote-debugging-address", "127.0.0.1");
+// Look like plain Chrome, so sites do not refuse sign-in to an "embedded" browser.
+const chromeUA = `Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${process.versions.chrome} Safari/537.36`;
+app.userAgentFallback = chromeUA;
+
+if (!app.requestSingleInstanceLock()) app.quit();
+
+const SIDEBAR = 300;
+let topOffset = 88; // reported by the UI
+let win = null; // the user's window
+let state = null;
+const tabs = new Map(); // webContents.id -> Tab
+const permissionWaits = new Map(); // space.id -> {permission, callback, origin}
+
+const PERMISSION_KEYS = {
+  notifications: "notifications",
+  geolocation: "location",
+  media: "camera",
+  midi: "midi",
+  midiSysex: "midi",
+  "clipboard-read": "clipboard",
+  "clipboard-sanitized-write": null, // harmless, allowed
+  "window-management": "window_management",
+  "local-fonts": "local_fonts",
+  "storage-access": "storage_access",
+  "top-level-storage-access": "storage_access",
+  hid: "hid",
+  serial: "serial",
+  usb: "usb",
+  bluetooth: "bluetooth",
+};
+
+// ---- Storage allow list ---------------------------------------------------------
+// Sites listed here get storage access (their cookies and storage when embedded
+// in another site) without a prompt. An entry covers the site and its subdomains:
+// "google.com" matches www.google.com and accounts.google.com.
+
+function siteOf(input) {
+  let h = String(input || "").trim().toLowerCase();
+  try {
+    if (/^[a-z][a-z0-9+.-]*:\/\//.test(h)) h = new URL(h).hostname;
+  } catch {}
+  h = h.replace(/^\*\./, "").replace(/\/.*$/, "").replace(/:\d+$/, "").replace(/^www\./, "").replace(/\.$/, "");
+  return /^[a-z0-9.-]+\.[a-z0-9-]+$|^localhost$/.test(h) ? h : null;
+}
+
+function storageAllowed(url) {
+  let host;
+  try { host = new URL(url).hostname.toLowerCase(); } catch { return false; }
+  return state.storageAllow.some((site) => host === site || host.endsWith("." + site));
+}
+
+function addStorageSite(input) {
+  const site = siteOf(input);
+  if (!site || state.storageAllow.includes(site)) return site;
+  state.storageAllow.push(site);
+  state.storageAllow.sort();
+  state.save();
+  // answer any storage prompt that the new entry covers
+  for (const [id, wait] of [...permissionWaits]) {
+    if (wait.permission === "storage_access" && storageAllowed(wait.origin)) answerPermission(id, true);
+  }
+  pushUi();
+  return site;
+}
+
+function removeStorageSite(site) {
+  state.storageAllow = state.storageAllow.filter((s) => s !== site);
+  state.save();
+  pushUi();
+}
+
+const STORAGE_PERMISSIONS = new Set(["storage-access", "top-level-storage-access"]);
+
+function partitionFor(profileId) {
+  return "persist:profile-" + profileId.replace(/[^A-Za-z0-9_-]/g, "_");
+}
+
+function configureSession(profileId) {
+  const ses = session.fromPartition(partitionFor(profileId));
+  if (ses.__tandem) return ses;
+  ses.__tandem = true;
+  ses.setUserAgent(chromeUA);
+  ses.setPermissionRequestHandler((wc, permission, callback, details) => {
+    const tab = tabs.get(wc.id);
+    const key = permission === "media"
+      ? (details.mediaTypes || []).includes("audio") && !(details.mediaTypes || []).includes("video") ? "microphone" : "camera"
+      : PERMISSION_KEYS[permission] ?? "permission_prompt";
+    if (key === null) return callback(true);
+    if (STORAGE_PERMISSIONS.has(permission) && storageAllowed(details.requestingUrl || wc.getURL())) return callback(true);
+    if (!tab) return callback(false);
+    const space = tab.space;
+    // Every prompt goes to the person. In an agent Space it also pauses the agent.
+    if (space.control === "agent") {
+      space.control = "user";
+      space.controlReason = key;
+    }
+    permissionWaits.set(space.id, { permission: key, origin: details.requestingUrl || wc.getURL(), callback });
+    pushUi();
+  });
+  // Silent checks (document.hasStorageAccess and friends) follow the same list.
+  ses.setPermissionCheckHandler((wc, permission, requestingOrigin) => {
+    if (STORAGE_PERMISSIONS.has(permission)) return storageAllowed(requestingOrigin) || null;
+    return null; // Chromium's default
+  });
+  return ses;
+}
+
+class Tab {
+  constructor(space, view, openedBy) {
+    this.space = space;
+    this.view = view;
+    this.wc = view.webContents;
+    this.openedBy = openedBy;
+    this.highlight = null;
+  }
+  url() {
+    return this.wc.isDestroyed() ? "" : this.wc.getURL();
+  }
+  title() {
+    return this.wc.isDestroyed() ? "" : this.wc.getTitle() || this.url();
+  }
+  get targetId() {
+    return this.wc.isDestroyed() ? null : this.wc.getOrCreateDevToolsTargetId();
+  }
+}
+
+function createTab(space, url, { openedBy = "user", options, activate = true } = {}) {
+  configureSession(space.profileId);
+  const view = options
+    ? new WebContentsView(options)
+    : new WebContentsView({
+        webPreferences: {
+          partition: partitionFor(space.profileId),
+          sandbox: true,
+          contextIsolation: true,
+          backgroundThrottling: false,
+        },
+      });
+  view.setBackgroundColor("#ffffff");
+  const tab = new Tab(space, view, openedBy);
+  const wc = view.webContents;
+  tabs.set(wc.id, tab);
+  space.tabs.push(tab);
+
+  wc.setWindowOpenHandler(() => ({
+    action: "allow",
+    createWindow: (opts) => {
+      const child = createTab(space, null, {
+        openedBy: space.control === "agent" ? "agent" : "user",
+        options: { webContents: opts.webContents, webPreferences: opts.webPreferences },
+      });
+      return child.wc;
+    },
+  }));
+  for (const ev of ["page-title-updated", "did-navigate", "did-navigate-in-page", "did-start-loading", "did-stop-loading", "page-favicon-updated"]) {
+    wc.on(ev, (_e, arg) => {
+      if (ev === "page-favicon-updated") tab.favicon = arg?.[0];
+      pushUi();
+      if (space.ownership === "user" && (ev === "did-navigate" || ev === "did-navigate-in-page")) saveSoon();
+    });
+  }
+  wc.on("destroyed", () => removeTab(tab));
+  wc.on("before-input-event", (_e, input) => handleShortcut(input));
+
+  if (url) wc.loadURL(url).catch(() => {});
+  if (activate || !space.activeTab) setActiveTab(space, tab);
+  else placeViews();
+  pushUi();
+  return tab;
+}
+
+function removeTab(tab) {
+  const space = tab.space;
+  tabs.delete(tab.wc.id);
+  const i = space.tabs.indexOf(tab);
+  if (i >= 0) space.tabs.splice(i, 1);
+  try { win?.contentView.removeChildView(tab.view); } catch {}
+  if (space.activeTab === tab) space.activeTab = space.tabs[Math.min(i, space.tabs.length - 1)] || null;
+  placeViews();
+  pushUi();
+  if (space.ownership === "user") saveSoon();
+}
+
+function closeTab(tab) {
+  if (!tab.wc.isDestroyed()) tab.wc.close();
+  else removeTab(tab);
+}
+
+function setActiveTab(space, tab) {
+  space.activeTab = tab;
+  placeViews();
+  pushUi();
+}
+
+// The shown Space's active tab sits on top in the window. Agent tabs that are not
+// on screen sit underneath it at the same size: Chromium keeps rendering them
+// (a hidden window would stop drawing frames, which stalls input and
+// screenshots), and the person only ever sees their own tab.
+function placeViews() {
+  if (!win || win.isDestroyed()) return;
+  const [w, h] = win.getContentSize();
+  const bounds = { x: SIDEBAR, y: topOffset, width: Math.max(0, w - SIDEBAR), height: Math.max(0, h - topOffset) };
+  const shown = state.spaces.get(state.activeSpaceId)?.activeTab || null;
+  const cv = win.contentView;
+  for (const tab of tabs.values()) {
+    if (tab === shown) continue;
+    const behind = tab.space.ownership === "agent";
+    const attached = cv.children.includes(tab.view);
+    if (behind) {
+      // Agent tabs that are not shown sit under the shown tab. Chromium gives a
+      // covered view no frames, so the bridge repaints it before each input
+      // event (wakeTab); otherwise the input would wait forever.
+      if (!attached) cv.addChildView(tab.view, 0);
+      tab.view.setBounds(bounds);
+    } else if (attached) {
+      cv.removeChildView(tab.view);
+    }
+  }
+  if (shown) {
+    if (cv.children.includes(shown.view)) cv.removeChildView(shown.view);
+    cv.addChildView(shown.view); // on top
+    shown.view.setBounds(bounds);
+  }
+}
+
+let saveTimer = null;
+function saveSoon() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => state.save(), 500);
+}
+
+// ---- UI ----------------------------------------------------------------
+
+let uiTimer = null;
+function pushUi() {
+  clearTimeout(uiTimer);
+  uiTimer = setTimeout(() => {
+    if (!win || win.isDestroyed()) return;
+    win.webContents.send("state", snapshotForUi());
+  }, 16);
+}
+
+function snapshotForUi() {
+  return {
+    chat: chatView(),
+    storageAllow: state.storageAllow,
+    activeSpaceId: state.activeSpaceId,
+    profiles: state.listProfiles().profiles,
+    spaces: [...state.spaces.values()].map((s) => {
+      const wait = permissionWaits.get(s.id);
+      return {
+        id: s.id,
+        name: s.name,
+        ownership: s.ownership,
+        createdBy: s.createdBy,
+        profileId: s.profileId,
+        control: s.control,
+        controlReason: s.controlReason,
+        agentState: s.agentState,
+        permission: wait ? { permission: wait.permission, origin: wait.origin } : null,
+        activeTab: s.activeTab ? s.activeTab.wc.id : null,
+        tabs: s.tabs.map((t) => ({
+          id: t.wc.id,
+          title: t.title(),
+          url: t.url(),
+          loading: !t.wc.isDestroyed() && t.wc.isLoading(),
+          favicon: t.favicon || null,
+          canBack: !t.wc.isDestroyed() && t.wc.navigationHistory.canGoBack(),
+          canForward: !t.wc.isDestroyed() && t.wc.navigationHistory.canGoForward(),
+          openedBy: t.openedBy,
+        })),
+      };
+    }),
+  };
+}
+
+function normalizeUrl(input) {
+  const text = String(input || "").trim();
+  if (!text) return "about:blank";
+  if (/^[a-z][a-z0-9+.-]*:/i.test(text)) return text;
+  if (/^[^\s]+\.[^\s]{2,}(\/.*)?$/.test(text) || text.startsWith("localhost")) return "https://" + text;
+  return "https://duckduckgo.com/?q=" + encodeURIComponent(text);
+}
+
+function showSpace(id) {
+  state.activeSpaceId = id;
+  placeViews();
+  pushUi();
+}
+
+function userCreateSpace(name, profileId) {
+  const space = state.createSpace({ name: name || `Space ${state.nextSpaceId}`, profileId, createdBy: "user" });
+  createTab(space, "about:blank");
+  showSpace(space.id);
+  state.save();
+  return space;
+}
+
+function activeSpace() {
+  return state.spaces.get(state.activeSpaceId);
+}
+
+function handleShortcut(input) {
+  if (input.type !== "keyDown" || !input.control) return;
+  const space = activeSpace();
+  const key = input.key.toLowerCase();
+  if (key === "t" && space) createTab(space, "about:blank");
+  else if (key === "w" && space?.activeTab) closeTab(space.activeTab);
+  else if (key === "l") win.webContents.send("focus-url");
+  else if (key === "r" && space?.activeTab) space.activeTab.wc.reload();
+}
+
+function registerIpc() {
+  ipcMain.handle("ui:ready", () => snapshotForUi());
+  ipcMain.on("ui:top", (_e, px) => {
+    topOffset = Math.round(px);
+    placeViews();
+  });
+  ipcMain.on("ui:showSpace", (_e, id) => showSpace(id));
+  ipcMain.on("ui:agentSend", (_e, text) => agentSend(text));
+  ipcMain.on("ui:agentStop", () => agentStop());
+  ipcMain.on("ui:newSpace", (_e, { name, profileId, newProfile }) => {
+    if (newProfile) profileId = state.addProfile(newProfile).id;
+    userCreateSpace(name, profileId);
+  });
+  ipcMain.on("ui:newProfile", (_e, name) => {
+    state.addProfile(name);
+    pushUi();
+  });
+  ipcMain.on("ui:closeSpace", (_e, id) => closeSpace(state.spaces.get(id)));
+  ipcMain.on("ui:renameSpace", (_e, { id, name }) => {
+    const s = state.spaces.get(id);
+    if (s && name) {
+      s.name = name;
+      state.save();
+      pushUi();
+    }
+  });
+  ipcMain.on("ui:newTab", () => {
+    const s = activeSpace();
+    if (s) createTab(s, "about:blank");
+  });
+  ipcMain.on("ui:selectTab", (_e, id) => {
+    const t = tabs.get(id);
+    if (t) setActiveTab(t.space, t);
+  });
+  ipcMain.on("ui:closeTab", (_e, id) => {
+    const t = tabs.get(id);
+    if (t) closeTab(t);
+  });
+  ipcMain.on("ui:navigate", (_e, text) => {
+    const s = activeSpace();
+    if (!s) return;
+    const tab = s.activeTab || createTab(s, null);
+    tab.wc.loadURL(normalizeUrl(text)).catch(() => {});
+  });
+  ipcMain.on("ui:nav", (_e, action) => {
+    const wc = activeSpace()?.activeTab?.wc;
+    if (!wc) return;
+    if (action === "back") wc.navigationHistory.goBack();
+    if (action === "forward") wc.navigationHistory.goForward();
+    if (action === "reload") wc.reload();
+    if (action === "stop") wc.stop();
+  });
+  // The person takes an agent Space over, or hands it back.
+  ipcMain.on("ui:takeOver", (_e, id) => {
+    const s = state.spaces.get(id);
+    if (s && s.ownership === "agent") {
+      s.control = "user";
+      s.controlReason = "manual_takeover";
+      pushUi();
+    }
+  });
+  ipcMain.on("ui:handBack", (_e, id) => {
+    const s = state.spaces.get(id);
+    if (s && s.ownership === "agent" && !permissionWaits.has(id)) {
+      s.control = "agent";
+      s.controlReason = null;
+      pushUi();
+    }
+  });
+  ipcMain.on("ui:permission", (_e, { id, allow, always }) => {
+    const wait = permissionWaits.get(id);
+    if (!wait) return;
+    if (always && allow && wait.permission === "storage_access") addStorageSite(wait.origin); // also answers it
+    answerPermission(id, allow);
+  });
+  ipcMain.on("ui:storageAdd", (_e, site) => addStorageSite(site));
+  ipcMain.on("ui:storageRemove", (_e, site) => removeStorageSite(site));
+}
+
+function answerPermission(id, allow) {
+  const wait = permissionWaits.get(id);
+  if (!wait) return;
+  permissionWaits.delete(id);
+  wait.callback(Boolean(allow));
+  const s = state.spaces.get(id);
+  if (s && s.ownership === "agent" && s.controlReason === wait.permission) {
+    s.control = "agent";
+    s.controlReason = null;
+  }
+  pushUi();
+}
+
+function closeSpace(space) {
+  if (!space) return;
+  const wait = permissionWaits.get(space.id);
+  if (wait) {
+    permissionWaits.delete(space.id);
+    wait.callback(false);
+  }
+  for (const tab of [...space.tabs]) closeTab(tab);
+  state.spaces.delete(space.id);
+  if (state.activeSpaceId === space.id) {
+    const next = [...state.spaces.values()].find((s) => s.ownership === "user") || [...state.spaces.values()][0];
+    state.activeSpaceId = next?.id ?? null;
+  }
+  if (state.spaces.size === 0) userCreateSpace("Home");
+  state.emit("changed");
+  state.save();
+  placeViews();
+  pushUi();
+}
+
+// ---- Agent chat (sidebar) -------------------------------------------------------
+// Each chat belongs to one agent Space, keyed by the Space's name. The agent is
+// tandem-qwen: a local Qwen model driving the Space through tandem-browser.
+
+const chats = new Map(); // space name -> {messages: [{role, type, text}], proc}
+let newChat = { messages: [], proc: null }; // the composer when no agent Space is shown
+
+function chatFor(space) {
+  if (!space || space.ownership !== "agent") return null;
+  if (!chats.has(space.name)) chats.set(space.name, { messages: [], proc: null });
+  return chats.get(space.name);
+}
+
+function chatView() {
+  const space = activeSpace();
+  const chat = chatFor(space);
+  const c = chat || newChat;
+  return {
+    target: chat ? space.name : null,
+    running: Boolean(c.proc),
+    messages: c.messages.slice(-200),
+  };
+}
+
+function agentSend(text) {
+  text = String(text || "").trim();
+  if (!text) return;
+  const shown = activeSpace();
+  let chat = chatFor(shown);
+  let name;
+  let cont = false;
+  if (chat) {
+    if (chat.proc) return; // busy; the UI disables sending
+    name = shown.name;
+    cont = true;
+  } else {
+    name = `qwen-${new Date().toISOString().slice(11, 19).replace(/:/g, "")}`;
+    chat = { messages: [], proc: null };
+    chats.set(name, chat);
+  }
+  const context = chat.messages
+    .filter((m) => m.role === "user" || m.type === "done" || m.type === "ask")
+    .slice(-6)
+    .map((m) => `${m.role === "user" ? "User" : "You"}: ${m.text}`)
+    .join("\n");
+  chat.messages.push({ role: "user", type: "user", text });
+
+  const script = path.join(here, "..", "agent", "tandem-qwen.mjs");
+  const args = [script, "--json", "--no-finish", "--space", name];
+  if (cont) args.push("--continue");
+  if (context) args.push("--context", context);
+  args.push(text);
+  const env = { ...process.env, ELECTRON_RUN_AS_NODE: "1", TANDEM_BROWSER: path.join(here, "..", "cli", "tandem-browser.mjs") };
+  const proc = spawn(process.execPath, args, { env, stdio: ["ignore", "pipe", "pipe"] });
+  chat.proc = proc;
+  let buf = "";
+  proc.stdout.on("data", (d) => {
+    buf += d;
+    let nl;
+    while ((nl = buf.indexOf("\n")) >= 0) {
+      const line = buf.slice(0, nl);
+      buf = buf.slice(nl + 1);
+      try {
+        const ev = JSON.parse(line);
+        chat.messages.push({ role: "agent", type: ev.type, text: ev.text });
+        if (ev.type === "info" && !cont) {
+          // the agent's Space now exists: show it, so the person can watch
+          const sp = [...state.spaces.values()].find((x) => x.name === name);
+          if (sp) showSpace(sp.id);
+        }
+        if (ev.type === "thought") {
+          const sp = [...state.spaces.values()].find((x) => x.name === name);
+          if (sp) sp.agentState = ev.text.slice(0, 120);
+        }
+        pushUi();
+      } catch {}
+    }
+  });
+  let err = "";
+  proc.stderr.on("data", (d) => (err += d));
+  proc.on("close", (code) => {
+    chat.proc = null;
+    if (code && code !== 0 && err.trim()) chat.messages.push({ role: "agent", type: "error", text: err.trim().split("\n").slice(-3).join(" ") });
+    const sp = [...state.spaces.values()].find((x) => x.name === name);
+    if (sp) sp.agentState = "Waiting for you";
+    pushUi();
+  });
+  pushUi();
+}
+
+function agentStop() {
+  const c = chatFor(activeSpace()) || newChat;
+  if (c.proc) {
+    c.proc.kill("SIGTERM");
+    c.messages.push({ role: "agent", type: "error", text: "Stopped." });
+    pushUi();
+  }
+}
+
+// ---- Browser API used by the agent bridge -----------------------------------
+
+function requireAgentControl(space) {
+  if (space.ownership !== "agent") {
+    throw new EgoError(`Task space ${space.id} is not claimed by the agent`, "EGO_TASK_SPACE_UNAVAILABLE");
+  }
+  if (space.control !== "agent") {
+    throw new EgoError(space.controlReason || "manual_takeover", "EGO_TASK_SPACE_USER_IN_CONTROL");
+  }
+}
+
+const browserApi = {
+  version: VERSION,
+  state,
+  tabs,
+  getState: () => state,
+  tabForTarget(targetId) {
+    const wc = webContents.fromDevToolsTargetId(targetId);
+    return wc ? tabs.get(wc.id) || null : null;
+  },
+  requireAgentControl,
+  createTaskSpace(name, profileId) {
+    const space = state.createSpace({ name, profileId, createdBy: "agent" });
+    state.save();
+    // A Space always holds a tab, so the agent has a page to drive at once.
+    createTab(space, "about:blank", { openedBy: "agent" });
+    if (state.activeSpaceId == null) showSpace(space.id);
+    pushUi();
+    return state.describeSpace(space);
+  },
+  claimTaskSpace(id, name) {
+    const space = state.getSpace(id);
+    space.ownership = "agent";
+    space.control = "agent";
+    space.controlReason = null;
+    if (name) space.name = name;
+    state.save();
+    placeViews();
+    pushUi();
+    return state.describeSpace(space);
+  },
+  closeTaskSpace(id) {
+    const space = state.getSpace(id);
+    closeSpace(space);
+    return `${id} task space closed.`;
+  },
+  completeTaskSpace(id) {
+    const space = state.getSpace(id);
+    space.ownership = "user";
+    space.control = "user";
+    space.controlReason = null;
+    space.agentState = "";
+    for (const t of space.tabs) t.openedBy = "user";
+    state.save();
+    placeViews();
+    pushUi();
+    return `${id} task space completed.`;
+  },
+  handOffTaskSpace(id) {
+    const space = state.getSpace(id);
+    space.control = "user";
+    space.controlReason = "manual_takeover";
+    pushUi();
+    return `${id} has been handed off to the user.`;
+  },
+  takeOverTaskSpace(id) {
+    const space = state.getSpace(id);
+    if (permissionWaits.has(id)) {
+      throw new EgoError(space.controlReason || "permission_prompt", "EGO_TASK_SPACE_USER_IN_CONTROL");
+    }
+    space.ownership = "agent";
+    space.control = "agent";
+    space.controlReason = null;
+    pushUi();
+    return `${id} has been taken over by the agent.`;
+  },
+  setAgentTaskState(id, text) {
+    const space = state.getSpace(id);
+    requireAgentControl(space);
+    space.agentState = text;
+    pushUi();
+    return `${id} state updated.`;
+  },
+  createTab(id, url) {
+    const space = state.getSpace(id);
+    requireAgentControl(space);
+    const tab = createTab(space, url || "about:blank", { openedBy: "agent" });
+    return { targetId: tab.targetId, url: url, index: space.tabs.indexOf(tab) };
+  },
+  listTabs(id) {
+    const space = state.getSpace(id);
+    requireAgentControl(space);
+    return {
+      tabs: space.tabs.map((t, index) => ({
+        index,
+        targetId: t.targetId,
+        url: t.url(),
+        title: t.title(),
+        active: t === space.activeTab,
+        openedBy: t.openedBy,
+      })),
+    };
+  },
+  // A tab under the shown one gets no frames, and queued input waits for one.
+  wakeTab(tab) {
+    if (tab && !tab.wc.isDestroyed()) tab.wc.invalidate();
+  },
+  showCursor(tab, x, y, press) {
+    if (!tab || tab.wc.isDestroyed()) return;
+    tab.wc.executeJavaScriptInIsolatedWorld(998, [{ code: cursorScript(x, y, press) }]).catch(() => {});
+  },
+  activateTab(tab) {
+    setActiveTab(tab.space, tab);
+  },
+  closeTab,
+  createTabForTarget(spaceId, url) {
+    const space = state.getSpace(spaceId);
+    requireAgentControl(space);
+    return createTab(space, url || "about:blank", { openedBy: "agent" });
+  },
+  activeTabOf(id) {
+    const space = state.getSpace(id);
+    return space.activeTab;
+  },
+  async highlight(id, x, y) {
+    const space = state.getSpace(id);
+    requireAgentControl(space);
+    const wc = space.activeTab?.wc;
+    if (!wc) throw new EgoError("No tab in task space", "EGO_WEB_CONTENTS_UNAVAILABLE");
+    await wc.executeJavaScriptInIsolatedWorld(999, [{ code: highlightScript(x, y) }]).catch(() => {});
+    return `${id} mouse highlight shown.`;
+  },
+};
+
+// The agent's own cursor: drawn inside the agent's tab, never the person's
+// mouse. pointer-events:none keeps it out of hit tests; aria-hidden keeps it
+// out of snapshots.
+function cursorScript(x, y, press) {
+  return `(() => {
+    let host = document.getElementById('__tandem_agent_cursor');
+    if (!host) {
+      host = document.createElement('div');
+      host.id = '__tandem_agent_cursor';
+      host.setAttribute('aria-hidden', 'true');
+      host.style.cssText = 'position:fixed;left:0;top:0;width:0;height:0;z-index:2147483647;pointer-events:none;'
+        + 'transition:transform .35s cubic-bezier(.3,.7,.2,1);will-change:transform';
+      const root = host.attachShadow({ mode: 'closed' });
+      root.innerHTML = '<svg width="22" height="26" viewBox="0 0 22 26" style="filter:drop-shadow(0 1px 2px rgba(0,0,0,.35))">'
+        + '<path d="M2 2 L2 21 L7.5 16 L11 24 L14.5 22.5 L11 14.8 L18.5 14.8 Z" fill="#e0702f" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/></svg>'
+        + '<span class="r" style="position:absolute;left:-14px;top:-14px;width:28px;height:28px;border-radius:50%;border:2px solid #e0702f;opacity:0"></span>';
+      host.__ring = root.querySelector('.r');
+      (document.body || document.documentElement).appendChild(host);
+    }
+    host.style.transform = 'translate(${Math.round(x)}px, ${Math.round(y)}px)';
+    if (${press ? "true" : "false"}) {
+      const r = host.__ring;
+      r.animate([{ transform: 'scale(.3)', opacity: 1 }, { transform: 'scale(1.4)', opacity: 0 }], { duration: 500, easing: 'ease-out' });
+    }
+  })()`;
+}
+
+function highlightScript(x, y) {
+  return `(() => {
+    const d = document.createElement('div');
+    d.style.cssText = 'position:fixed;z-index:2147483647;pointer-events:none;width:22px;height:22px;border-radius:50%;'
+      + 'background:rgba(255,122,69,.35);border:2px solid #ff7a45;left:${Number(x) - 11}px;top:${Number(y) - 11}px;'
+      + 'transition:transform .6s ease, opacity .6s ease;transform:scale(.4)';
+    document.documentElement.appendChild(d);
+    requestAnimationFrame(() => { d.style.transform = 'scale(1.4)'; });
+    setTimeout(() => { d.style.opacity = '0'; }, 700);
+    setTimeout(() => d.remove(), 1400);
+  })()`;
+}
+
+// ---- Start -------------------------------------------------------------------
+
+function createWindows() {
+  win = new BrowserWindow({
+    width: 1400,
+    height: 900,
+    minWidth: 720,
+    minHeight: 480,
+    title: "Tandem",
+    backgroundColor: "#f6f4ef",
+    icon: path.join(here, "..", "assets", "icon.png"),
+    webPreferences: { preload: path.join(here, "ui", "preload.cjs"), contextIsolation: true, sandbox: false },
+  });
+  win.loadFile(path.join(here, "ui", "index.html"));
+  win.on("resize", placeViews);
+  win.on("closed", () => app.quit());
+
+}
+
+function openArgUrls(argv) {
+  const urls = argv.filter((a) => /^(https?|file):\/\//i.test(a));
+  const space = activeSpace();
+  if (!space) return;
+  for (const u of urls) createTab(space, u);
+}
+
+app.on("second-instance", (_e, argv) => {
+  openArgUrls(argv);
+  if (win) {
+    if (win.isMinimized()) win.restore();
+    win.focus();
+  }
+});
+
+app.whenReady().then(async () => {
+  Menu.setApplicationMenu(null);
+  state = new State(app.getPath("userData"));
+  browserApi.state = state;
+  registerIpc();
+  createWindows();
+
+  for (const saved of state.saved) {
+    try {
+      const space = state.createSpace({ id: saved.id, name: saved.name, profileId: saved.profileId, createdBy: "user" });
+      const urls = saved.urls?.length ? saved.urls : ["about:blank"];
+      urls.forEach((u, i) => createTab(space, u, { activate: i === (saved.active ?? 0) }));
+    } catch {}
+  }
+  if (state.spaces.size === 0) userCreateSpace("Home");
+  if (state.activeSpaceId == null) state.activeSpaceId = [...state.spaces.keys()][0];
+  placeViews();
+  openArgUrls(process.argv.slice(1));
+
+  const bridge = await startBridge(browserApi, app.getPath("userData"));
+  console.log(`tandem: bridge listening on ${bridge.socketPath}`);
+  try {
+    if (app.isPackaged || process.env.TANDEM_INSTALL === "1") installSkill(app.isPackaged);
+  } catch (e) {
+    console.warn("tandem: skill install skipped:", e.message);
+  }
+});
+
+app.on("window-all-closed", () => app.quit());
+app.on("before-quit", () => {
+  for (const c of chats.values()) c.proc?.kill("SIGTERM");
+});

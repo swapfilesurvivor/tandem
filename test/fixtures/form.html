@@ -1,0 +1,14 @@
+<!DOCTYPE html><html><head><title>Tandem fixture</title></head><body>
+<h1>Sign up</h1>
+<form id="f" onsubmit="event.preventDefault(); document.getElementById('out').textContent = 'Hello ' + document.getElementById('name').value + (document.getElementById('agree').checked ? ' (agreed)' : '');">
+  <label>Your name <input id="name" name="name"></label>
+  <label><input type="checkbox" id="agree"> I agree</label>
+  <select id="plan"><option>Free</option><option>Pro</option></select>
+  <button type="submit">Continue</button>
+</form>
+<p id="out"></p>
+<a href="#" onclick="window.open('data:text/html,<title>Popup</title><h2>Popup page</h2>'); return false;">Open popup</a>
+<iframe srcdoc="<button onclick=&quot;this.textContent='Clicked in frame'&quot;>Frame button</button>" style="height:60px"></iframe>
+<div style="height:2000px"></div>
+<button id="bottom">Bottom button</button>
+</body></html>

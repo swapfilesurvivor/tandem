@@ -1,0 +1,58 @@
+// Bundle ego-lite's open-source agent harness (MIT, CitroLabs) into sdk/ and
+// render its usage guide for the tandem-browser command.
+//   node scripts/build-sdk.mjs [path to ego-lite checkout]
+import fs from "node:fs";
+import path from "node:path";
+import { execSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const ego = path.resolve(process.argv[2] || path.join(root, "..", "_ref", "ego-lite"));
+const pkg = path.join(ego, "package", "ego-browser");
+const out = path.join(pkg, "dist", "out");
+
+if (!fs.existsSync(path.join(out, "index.js"))) {
+  execSync("npm ci && npm run build", { cwd: pkg, stdio: "inherit" });
+}
+
+const sdk = path.join(root, "sdk");
+fs.rmSync(sdk, { recursive: true, force: true });
+fs.mkdirSync(sdk, { recursive: true });
+// One patch: the Page ledger is keyed by the parent process, which inside ego
+// is the browser. tandem-browser runs from a shell, so it passes the browser's
+// pid in TANDEM_BROWSER_PID instead.
+let bundle = fs.readFileSync(path.join(out, "index.js"), "utf8");
+const before = /function runtimeInstanceId\(parentPid = process\.ppid\)/;
+if (!before.test(bundle)) throw new Error("build-sdk: runtimeInstanceId signature changed; update the patch");
+bundle = bundle.replace(before, "function runtimeInstanceId(parentPid = Number(process.env.TANDEM_BROWSER_PID) || process.ppid)");
+fs.writeFileSync(path.join(sdk, "index.js"), bundle);
+fs.copyFileSync(path.join(ego, "LICENSE"), path.join(sdk, "LICENSE-ego-browser"));
+
+const egoVersion = JSON.parse(fs.readFileSync(path.join(pkg, "package.json"), "utf8")).version;
+let commit = "unknown";
+try {
+  commit = execSync("git rev-parse --short HEAD", { cwd: ego }).toString().trim();
+} catch {}
+const version = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")).version;
+
+let guide = fs.readFileSync(path.join(out, "ego-browser", "SKILL.md"), "utf8");
+guide = guide
+  .replace(/\[ego-browser:skill\] ego-browser usage guide v[\d.]+/, `[tandem-browser:skill] tandem-browser usage guide v${version}`)
+  .replace(/\[ego-browser:skill\] end of guide v[\d.]+/, `[tandem-browser:skill] end of guide v${version}`)
+  .replace(/^# ego-browser usage guide/m, "# tandem-browser usage guide")
+  .replace(/ego-browser Skill/g, "tandem-browser Skill")
+  .replace(/`ego-browser ([a-z]+)/g, "`tandem-browser $1")
+  .replace(/ego-browser nodejs/g, "tandem-browser nodejs")
+  .replace(/use ego-browser/g, "use tandem-browser")
+  .replace(/ego lite/g, "Tandem");
+guide = guide.replace(
+  /(\n# tandem-browser usage guide\n)/,
+  `$1\n> Tandem runs ego-lite's open-source agent harness (ego-browser ${egoVersion}, commit ${commit}, MIT, CitroLabs) against its own Linux browser.\n`,
+);
+fs.mkdirSync(path.join(sdk, "guide"), { recursive: true });
+fs.writeFileSync(path.join(sdk, "guide", "SKILL.md"), guide);
+fs.writeFileSync(
+  path.join(sdk, "SOURCE.json"),
+  JSON.stringify({ name: "ego-browser", version: egoVersion, commit, license: "MIT", copyright: "Copyright (c) 2026 CitroLabs" }, null, 2) + "\n",
+);
+console.log(`sdk: ego-browser ${egoVersion} (${commit}) -> ${sdk}`);

@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: https: http:; style-src 'self'">
+  <title>Tandem</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <aside id="sidebar">
+    <div class="brand"><img src="../../assets/logo.svg" alt=""><span>Tandem</span></div>
+    <div class="section-label">Your Spaces</div>
+    <ul id="user-spaces" class="spaces"></ul>
+    <button id="new-space" class="ghost">+ New Space</button>
+    <button id="open-storage" class="ghost">⚙ Site storage</button>
+    <div class="section-label">Agent Spaces</div>
+    <ul id="agent-spaces" class="spaces"></ul>
+    <p id="agent-empty" class="hint">When an agent starts a task, its Space shows up here. It works there without touching your tabs.</p>
+
+    <section id="chat">
+      <div class="section-label">Agent <span id="chat-target"></span></div>
+      <div id="chat-log"></div>
+      <form id="chat-form">
+        <textarea id="chat-input" rows="2" placeholder="Ask Qwen to do something on the web…"></textarea>
+        <div class="row">
+          <span id="chat-status" class="hint"></span>
+          <span class="spacer"></span>
+          <button type="button" id="chat-stop" class="ghost" hidden>Stop</button>
+          <button type="submit" id="chat-send">Send</button>
+        </div>
+      </form>
+    </section>
+  </aside>
+
+  <header id="top">
+    <div id="tabstrip">
+      <div id="tabs"></div>
+      <button id="new-tab" class="icon" title="New tab (Ctrl+T)">+</button>
+    </div>
+    <div id="navbar">
+      <button class="icon" data-nav="back" title="Back">‹</button>
+      <button class="icon" data-nav="forward" title="Forward">›</button>
+      <button class="icon" data-nav="reload" id="reload" title="Reload (Ctrl+R)">↻</button>
+      <form id="urlform"><input id="url" spellcheck="false" autocomplete="off" placeholder="Search or enter address"></form>
+    </div>
+    <div id="banner" hidden>
+      <span class="dot"></span>
+      <span id="banner-text"></span>
+      <span class="spacer"></span>
+      <button id="banner-always" hidden>Always allow</button>
+      <button id="banner-allow" hidden>Allow</button>
+      <button id="banner-deny" class="ghost" hidden>Deny</button>
+      <button id="banner-action"></button>
+    </div>
+  </header>
+
+  <div id="dialog" hidden>
+    <form id="space-form">
+      <h3>New Space</h3>
+      <label>Name <input id="space-name" placeholder="e.g. Research"></label>
+      <label>Profile
+        <select id="space-profile"></select>
+      </label>
+      <label id="profile-new" hidden>New profile name <input id="profile-name" placeholder="e.g. Work"></label>
+      <p class="hint">Each profile keeps its own logins and cookies. Spaces in the same profile share them.</p>
+      <div class="row">
+        <button type="button" id="new-profile" class="ghost">+ New profile</button>
+        <span class="spacer"></span>
+        <button type="button" id="space-cancel" class="ghost">Cancel</button>
+        <button type="submit">Create</button>
+      </div>
+    </form>
+  </div>
+  <div id="storage-dialog" class="dialog" hidden>
+    <form id="storage-form">
+      <h3>Site storage</h3>
+      <p class="hint">These sites get storage access without asking, including when they are embedded in other sites (for example, staying signed in to Google inside another page). An entry covers its subdomains.</p>
+      <ul id="storage-list"></ul>
+      <div class="row">
+        <input id="storage-site" placeholder="e.g. google.com">
+        <button type="submit">Add</button>
+      </div>
+      <div class="row">
+        <span class="spacer"></span>
+        <button type="button" id="storage-close" class="ghost">Done</button>
+      </div>
+    </form>
+  </div>
+  <script src="ui.js"></script>
+</body>
+</html>

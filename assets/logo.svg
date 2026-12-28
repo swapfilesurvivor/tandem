@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <title>Tandem</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3a8270"/>
+      <stop offset="1" stop-color="#24584a"/>
+    </linearGradient>
+    <path id="arrow" d="M0 0 L0 236 L62 178 L104 270 L148 251 L107 162 L192 162 Z"/>
+  </defs>
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#bg)"/>
+  <!-- the agent: behind, orange -->
+  <use href="#arrow" transform="translate(250 154) scale(.86)" fill="#ef7d3c" stroke="#24584a" stroke-width="20" stroke-linejoin="round"/>
+  <!-- you: in front, paper -->
+  <use href="#arrow" transform="translate(112 126) scale(.86)" fill="#fbf6ec" stroke="#24584a" stroke-width="20" stroke-linejoin="round" paint-order="stroke"/>
+</svg>

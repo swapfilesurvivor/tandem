@@ -1,0 +1,168 @@
+# Tandem
+
+A Linux browser where you and your AI agents browse side by side.
+
+Each agent works in its own **Space**: a separate set of tabs that never takes
+over yours. You can watch an agent work, **take over** at any moment, and hand
+it back. Spaces use **profiles**, so an agent can use the sites you are signed
+in to (in the profile you choose) without you sharing a password.
+
+Tandem speaks the same agent interface as [ego lite](https://github.com/citrolabs/ego-lite),
+which ships for macOS and Windows only, and bundles ego lite's open-source agent
+harness. Agents drive Tandem with the `tandem-browser` command and its Skill.
+
+![Tandem](assets/icon-256.png)
+
+## Install
+
+Download `Tandem-<version>-x86_64.AppImage` from Releases, then:
+
+```bash
+chmod +x Tandem-*.AppImage
+./Tandem-*.AppImage
+```
+
+On first launch Tandem adds the `tandem-browser` command to `~/.local/bin`
+and installs the agent Skill into `~/.agents/skills/tandem-browser` (and
+`~/.claude/skills/tandem-browser` when Claude Code is installed). It never
+overwrites a copy you installed yourself.
+
+## Use it with an agent
+
+Tell your agent (Claude Code, Codex, ...) to use the tandem-browser skill, or
+paste:
+
+```
+Use tandem-browser for browser tasks. Run `tandem-browser skill` first.
+```
+
+A script the agent runs looks like this:
+
+```bash
+tandem-browser nodejs <<'JS'
+const task = await createTaskSpace('research')
+const page = task.page('p1')
+await page.goto('https://en.wikipedia.org')
+console.log(await page.snapshot())
+JS
+```
+
+## Connect any agent: MCP
+
+Any MCP client can browse in Tandem: Claude Code, the Claude app, Cursor,
+VS Code, Codex, the OpenAI Agents SDK. Each client gets its own Agent Space.
+
+```bash
+claude mcp add tandem -- tandem-browser mcp
+```
+
+For other clients, add a stdio server with the command `tandem-browser` and the
+argument `mcp`. The tools are `tandem_open`, `tandem_snapshot`, `tandem_click`,
+`tandem_fill`, `tandem_press`, `tandem_scroll`, `tandem_back`, `tandem_read`,
+`tandem_screenshot`, `tandem_new_tab`, `tandem_switch_tab`, `tandem_finish` and
+`tandem_cdp_url`. Set `TANDEM_MCP_SPACE` to choose the Space's name.
+
+## Connect any agent: CDP (Playwright)
+
+Every Agent Space has its own Chrome DevTools Protocol address. Playwright,
+browser-use, Stagehand and other CDP tools see an ordinary Chrome that holds
+only that Space's tabs:
+
+```bash
+tandem-browser cdp research     # prints http://127.0.0.1:PORT/TOKEN/research/
+```
+
+```js
+const browser = await chromium.connectOverCDP(url);
+const page = browser.contexts()[0].pages()[0];
+```
+
+Create the Space first (with the MCP server or a `tandem-browser` script). Only
+Agent Spaces have an address; yours never do. The token in the address changes
+each time Tandem starts and is kept in `$XDG_RUNTIME_DIR/tandem-$UID/cdp.json`
+(readable only by you). Requests from web pages are refused. Set
+`TANDEM_CDP_PORT` for a fixed port.
+
+## Built-in agent: Qwen on your computer
+
+The sidebar has an **Agent** chat. Type a task ("find the founding year of
+Y Combinator on Wikipedia") and a local model, Qwen 3 VL 8B through
+[Ollama](https://ollama.com), opens its own Agent Space and works there. Its
+thoughts, notes and actions stream into the chat, and its answer lands there
+too. Send a follow-up to keep going in the same Space. Nothing leaves your
+computer.
+
+Needs Ollama running with the model pulled:
+
+```bash
+ollama pull qwen3-vl:8b-instruct
+```
+
+The same agent runs from a terminal:
+
+```bash
+agent/tandem-qwen.mjs "search Wikipedia for Y Combinator and tell me who founded it"
+```
+
+Options: `--model`, `--steps` (default 25), `--start <url>`, `--close`.
+
+What it can do: open pages, click, type and press keys, scroll, go back,
+read a page's text or the HTML of one part, act by CSS selector, open and
+switch tabs, and take a screenshot when the text is not enough. It stops and
+asks you before passwords, payments, buying, posting, sending or deleting.
+An orange agent cursor shows where it points; your own mouse never moves.
+
+## Site storage
+
+Some sites ask for storage access, for example Google when it is embedded in
+another page and wants to keep you signed in. Click **Always allow** on the
+prompt, or add sites under **Site storage** in the sidebar, and they get it
+without asking from then on. An entry covers its subdomains (`google.com`
+covers `accounts.google.com`). The list is saved in Tandem's settings.
+
+## How it works
+
+```
+agent ──> tandem-browser (Node) ──> ego-browser harness ──> globalThis.ego
+                                                              │ local socket
+Tandem (Electron/Chromium) <── bridge: task spaces, snapshots, filtered CDP
+```
+
+- `app/main.js`: the browser window, Spaces, tabs, profiles, permission prompts.
+- `app/bridge.js`: serves ego's native bindings on a local socket
+  (`$XDG_RUNTIME_DIR/tandem-<uid>/bridge.sock`, mode 0600) and a CDP channel
+  filtered so an agent only sees the tabs of Spaces it owns. Browser-wide
+  methods that could reach your tabs (for example browser-level auto-attach)
+  are refused.
+- `app/snapshot.js`: the accessibility snapshot with numbered refs and stable
+  locators.
+- `cli/tandem-browser.mjs`: the agent command; `sdk/` is the bundled harness.
+
+## Safety
+
+- Agents only reach Spaces they created or that you let them claim.
+- Any permission prompt (camera, location, ...) in an agent Space pauses the
+  agent and asks you.
+- Taking over a Space blocks every agent command in it until you hand it back.
+- Nothing listens on the network: the bridge is a user-only Unix socket. The
+  Chromium debugging port is bound to 127.0.0.1.
+
+## Develop
+
+```bash
+npm install
+npm run build:sdk    # bundle the ego-browser harness from ../_ref/ego-lite
+npm start            # run Tandem
+npm run dist         # build the AppImage into dist/
+```
+
+## Not yet
+
+- Importing logins and cookies from Chrome (ego lite offers this).
+- Refs for buttons inside cross-origin iframes (their text still shows).
+- Agent Spaces do not survive a browser restart.
+- Puppeteer 22+ over CDP (it expects Chrome's "tab" targets). Playwright works.
+
+## License
+
+MIT. See LICENSE and THIRD_PARTY_NOTICES.md.

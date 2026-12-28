@@ -85,14 +85,29 @@ each time Tandem starts and is kept in `$XDG_RUNTIME_DIR/tandem-$UID/cdp.json`
 (readable only by you). Requests from web pages are refused. Set
 `TANDEM_CDP_PORT` for a fixed port.
 
-## Built-in agent: Qwen on your computer
+## Built-in agents: Claude or Qwen
 
 The sidebar has an **Agent** chat. Type a task ("find the founding year of
-Y Combinator on Wikipedia") and a local model, Qwen 3 VL 8B through
-[Ollama](https://ollama.com), opens its own Agent Space and works there. Its
-thoughts, notes and actions stream into the chat, and its answer lands there
-too. Send a follow-up to keep going in the same Space. The model runs on your
-computer; the only thing sent out is its web searches (below).
+Y Combinator on Wikipedia") and the agent opens its own Agent Space and works
+there while you watch. A **Claude | Qwen** switch next to Send picks the agent
+for a new task; a chat keeps the agent it started with.
+
+**Claude** (the default) runs through [Claude Code](https://claude.com/claude-code)
+and your own Claude sign-in and plan. It drives the Space through Tandem's MCP
+server and is given only the Tandem browser tools: no shell, no files, none of
+your other MCP servers. Follow-ups continue the same Claude conversation. It
+uses the Sonnet model; set `TANDEM_CLAUDE_MODEL` to change it. From a terminal:
+
+```bash
+agent/tandem-claude.mjs "open Hacker News and tell me the top story"
+```
+
+**Qwen** runs entirely on your computer: Qwen 3 VL 8B through
+[Ollama](https://ollama.com). It is slower and makes more mistakes, but nothing
+but its web searches leaves your machine.
+
+With either agent, its thoughts and actions stream into the chat and its answer
+lands there too. Send a follow-up to keep going in the same Space.
 
 Before it acts, Qwen researches the task: it writes a Google search, reads the
 results (and Google's AI overview when there is one) in a short-lived tab of its

@@ -122,3 +122,9 @@ button.icon:disabled { opacity: .35; cursor: default; background: none; }
 
 #storage-form .row { margin-top: 8px; gap: 8px; }
 #storage-site { border: 1px solid var(--line); border-radius: 8px; padding: 6px 9px; font: inherit; }
+
+#agent-pick { display: inline-flex; border: 1px solid rgba(0,0,0,.15); border-radius: 7px; overflow: hidden; }
+#agent-pick[hidden] { display: none; }
+#agent-pick button { border: 0; border-radius: 0; background: transparent; padding: 4px 10px; font-size: 12px; color: var(--muted); }
+#agent-pick button[aria-checked="true"] { background: var(--accent, #2d5a45); color: #fff; }
+#agent-pick button:disabled { opacity: .45; cursor: default; }

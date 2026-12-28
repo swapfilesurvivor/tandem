@@ -22,8 +22,11 @@
       <div class="section-label">Agent <span id="chat-target"></span></div>
       <div id="chat-log"></div>
       <form id="chat-form">
-        <textarea id="chat-input" rows="2" placeholder="Ask Qwen to do something on the web…"></textarea>
+        <textarea id="chat-input" rows="2" placeholder="Ask Claude to do something on the web…"></textarea>
         <div class="row">
+          <span id="agent-pick" role="radiogroup" aria-label="Agent">
+            <button type="button" data-agent="claude" role="radio">Claude</button><button type="button" data-agent="qwen" role="radio">Qwen</button>
+          </span>
           <span id="chat-status" class="hint"></span>
           <span class="spacer"></span>
           <button type="button" id="chat-stop" class="ghost" hidden>Stop</button>

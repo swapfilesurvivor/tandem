@@ -486,14 +486,15 @@ function closeSpace(space) {
 
 // ---- Agent chat (sidebar) -------------------------------------------------------
 // Each chat belongs to one agent Space, keyed by the Space's name. The agent is
-// tandem-qwen: a local Qwen model driving the Space through tandem-browser.
+// Claude (Claude Code through Tandem's MCP server, agent/tandem-claude.mjs) or
+// Qwen (a local model through tandem-browser, agent/tandem-qwen.mjs).
 
 const chats = new Map(); // space name -> {messages: [{role, type, text}], proc}
 let newChat = { messages: [], proc: null }; // the composer when no agent Space is shown
 
 function chatFor(space) {
   if (!space || space.ownership !== "agent") return null;
-  if (!chats.has(space.name)) chats.set(space.name, { messages: [], proc: null });
+  if (!chats.has(space.name)) chats.set(space.name, { messages: [], proc: null, agent: space.name.startsWith("claude-") ? "claude" : "qwen" });
   return chats.get(space.name);
 }
 
@@ -503,13 +504,15 @@ function chatView() {
   const c = chat || newChat;
   return {
     target: chat ? space.name : null,
+    agent: chat ? chat.agent : null,
     running: Boolean(c.proc),
     messages: c.messages.slice(-200),
   };
 }
 
-function agentSend(text) {
-  text = String(text || "").trim();
+function agentSend(input) {
+  const picked = typeof input === "object" && input ? input : { text: input };
+  let text = String(picked.text || "").trim();
   if (!text) return;
   const shown = activeSpace();
   let chat = chatFor(shown);
@@ -520,8 +523,9 @@ function agentSend(text) {
     name = shown.name;
     cont = true;
   } else {
-    name = `qwen-${new Date().toISOString().slice(11, 19).replace(/:/g, "")}`;
-    chat = { messages: [], proc: null };
+    const agent = picked.agent === "qwen" ? "qwen" : "claude";
+    name = `${agent}-${new Date().toISOString().slice(11, 19).replace(/:/g, "")}`;
+    chat = { messages: [], proc: null, agent };
     chats.set(name, chat);
   }
   const context = chat.messages
@@ -531,7 +535,7 @@ function agentSend(text) {
     .join("\n");
   chat.messages.push({ role: "user", type: "user", text });
 
-  const script = path.join(here, "..", "agent", "tandem-qwen.mjs");
+  const script = path.join(here, "..", "agent", chat.agent === "claude" ? "tandem-claude.mjs" : "tandem-qwen.mjs");
   const args = [script, "--json", "--no-finish", "--space", name];
   if (cont) args.push("--continue");
   if (context) args.push("--context", context);

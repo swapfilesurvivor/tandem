@@ -140,10 +140,19 @@ let chatCount = -1;
 function renderChat() {
   const c = S.chat || { messages: [], running: false };
   $("chat-target").textContent = c.target ? "· " + c.target : "· new task";
-  $("chat-input").placeholder = c.target ? "Follow up with this agent…" : "Ask Qwen to do something on the web…";
+  // A new task uses the picked agent; an existing chat keeps the agent it started with.
+  const agent = c.agent || pickedAgent();
+  const label = agent === "claude" ? "Claude" : "Qwen";
+  for (const b of document.querySelectorAll("#agent-pick button")) {
+    b.setAttribute("aria-checked", String(b.dataset.agent === agent));
+    b.disabled = Boolean(c.target) && b.dataset.agent !== agent;
+  }
+  $("agent-pick").title = c.target ? `This chat uses ${label}. Start a new task from Home to switch.` : "Which agent does the next task";
+  $("chat-input").placeholder = c.target ? `Follow up with ${label}…` : `Ask ${label} to do something on the web…`;
   $("chat-send").disabled = c.running;
   $("chat-stop").hidden = !c.running;
-  $("chat-status").textContent = c.running ? "Qwen is working…" : "";
+  $("agent-pick").hidden = c.running;
+  $("chat-status").textContent = c.running ? `${label} is working…` : "";
   const key = (c.target || "") + ":" + c.messages.length;
   if (key === chatCount) return;
   chatCount = key;
@@ -243,7 +252,7 @@ $("chat-form").onsubmit = (e) => {
   e.preventDefault();
   const text = $("chat-input").value.trim();
   if (!text || S.chat?.running) return;
-  api.send("ui:agentSend", text);
+  api.send("ui:agentSend", { text, agent: pickedAgent() });
   $("chat-input").value = "";
 };
 $("chat-input").onkeydown = (e) => {
@@ -253,6 +262,16 @@ $("chat-input").onkeydown = (e) => {
   }
 };
 $("chat-stop").onclick = () => api.send("ui:agentStop");
+function pickedAgent() {
+  return localStorage.getItem("tandem.agent") === "qwen" ? "qwen" : "claude";
+}
+for (const b of document.querySelectorAll("#agent-pick button")) {
+  b.onclick = () => {
+    if (S.chat?.target) return; // an existing chat keeps its agent
+    localStorage.setItem("tandem.agent", b.dataset.agent);
+    renderChat();
+  };
+}
 
 $("banner-always").onclick = () => api.send("ui:permission", { id: S.activeSpaceId, allow: true, always: true });
 $("banner-allow").onclick = () => api.send("ui:permission", { id: S.activeSpaceId, allow: true });

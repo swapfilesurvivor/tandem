@@ -9,17 +9,25 @@
 <body>
   <aside id="sidebar">
     <div class="brand"><img src="../../assets/logo.svg" alt=""><span>Tandem</span></div>
-    <div class="section-label">Your Spaces</div>
-    <ul id="user-spaces" class="spaces"></ul>
-    <button id="new-space" class="ghost">+ New Space</button>
-    <button id="open-storage" class="ghost">⚙ Site storage</button>
-    <button id="open-import" class="ghost">⇩ Import logins</button>
-    <div class="section-label">Agent Spaces</div>
-    <ul id="agent-spaces" class="spaces"></ul>
-    <p id="agent-empty" class="hint">When an agent starts a task, its Space shows up here. It works there without touching your tabs.</p>
-    <div class="section-label">Sequences</div>
-    <ul id="seq-list" class="spaces"></ul>
-    <button id="new-seq" class="ghost">+ New sequence</button>
+    <button class="section-label fold" data-fold="user">Your Spaces <span class="fold-count"></span></button>
+    <div class="fold-body" data-fold-body="user">
+      <ul id="user-spaces" class="spaces"></ul>
+      <div class="tool-row">
+        <button id="new-space" class="ghost" title="New Space">+ Space</button>
+        <button id="open-storage" class="ghost" title="Site storage: sites that keep storage access">⚙ Storage</button>
+        <button id="open-import" class="ghost" title="Import logins from another browser">⇩ Logins</button>
+      </div>
+    </div>
+    <button class="section-label fold" data-fold="agent">Agent Spaces <span class="fold-count"></span></button>
+    <div class="fold-body" data-fold-body="agent">
+      <ul id="agent-spaces" class="spaces capped"></ul>
+      <p id="agent-empty" class="hint">When an agent starts a task, its Space shows up here. It works there without touching your tabs.</p>
+    </div>
+    <button class="section-label fold" data-fold="seq">Sequences <span class="fold-count"></span></button>
+    <div class="fold-body" data-fold-body="seq">
+      <ul id="seq-list" class="spaces capped"></ul>
+      <button id="new-seq" class="ghost">+ New sequence</button>
+    </div>
 
     <section id="chat">
       <div class="section-label">Agent <span id="chat-target"></span></div>
@@ -31,6 +39,7 @@
           <button type="button" id="seq-step" class="ghost">Step</button>
           <button type="button" id="seq-continue">Continue</button>
           <span class="spacer"></span>
+          <button type="button" id="seq-details" class="ghost">Show details</button>
           <button type="button" id="seq-results" class="ghost">Open results</button>
         </div>
       </div>
@@ -121,7 +130,14 @@
   </div>
   <div id="seq-dialog" class="dialog" hidden>
     <form id="seq-form">
-      <div class="row"><input id="seq-name" placeholder="Sequence name, e.g. Intel AI jobs" spellcheck="false"><span class="spacer"></span><button type="button" id="seq-close" class="ghost">Close</button></div>
+      <div class="row"><input id="seq-name" placeholder="Sequence name, e.g. Intel AI jobs" spellcheck="false">
+        <label class="seq-agent">Run with
+          <select id="seq-agent">
+            <option value="claude">Claude (best results, uses your Claude plan)</option>
+            <option value="qwen">Qwen (free, on this computer, slower)</option>
+          </select>
+        </label>
+        <button type="button" id="seq-close" class="ghost">Close</button></div>
       <div id="seq-body">
         <div id="seq-flow-wrap">
           <div id="seq-flow"></div>

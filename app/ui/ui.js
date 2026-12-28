@@ -44,7 +44,9 @@ function renderSpaces() {
       const li = el("li", [own, s.id === S.activeSpaceId ? "active" : "", own === "agent" && s.control === "agent" ? "working" : "", s.control === "user" && own === "agent" ? "user-control" : ""].join(" "));
       li.append(el("span", "badge"));
       const meta = el("span", "meta");
-      meta.append(el("span", "name", s.name));
+      const nm = el("span", "name", s.label || s.name);
+      nm.title = s.name;
+      meta.append(nm);
       let sub = `${s.tabs.length} tab${s.tabs.length === 1 ? "" : "s"}`;
       if (own === "agent") sub = s.permission ? "Needs you" : s.control === "user" ? "Paused, you have control" : s.agentState || "Agent working";
       meta.append(el("span", "sub", sub));
@@ -72,6 +74,32 @@ function renderSpaces() {
     }
   }
   $("agent-empty").hidden = S.spaces.some((s) => s.ownership === "agent");
+  renderFolds();
+}
+
+// Collapsible sidebar sections, remembered between runs. A folded section shows its count.
+const folded = new Set(JSON.parse(localStorage.getItem("tandem.folded") || "[]"));
+function renderFolds() {
+  const counts = {
+    user: S.spaces.filter((s) => s.ownership === "user").length,
+    agent: S.spaces.filter((s) => s.ownership === "agent").length,
+    seq: (S.sequences || []).length,
+  };
+  for (const b of document.querySelectorAll("[data-fold]")) {
+    const key = b.dataset.fold;
+    const isFolded = folded.has(key);
+    b.classList.toggle("folded", isFolded);
+    b.querySelector(".fold-count").textContent = counts[key] ? `(${counts[key]})` : "";
+    document.querySelector(`[data-fold-body="${key}"]`).hidden = isFolded;
+  }
+}
+for (const b of document.querySelectorAll("[data-fold]")) {
+  b.onclick = () => {
+    const key = b.dataset.fold;
+    folded.has(key) ? folded.delete(key) : folded.add(key);
+    localStorage.setItem("tandem.folded", JSON.stringify([...folded]));
+    renderFolds();
+  };
 }
 
 function renderTabs() {
@@ -139,7 +167,9 @@ function renderBanner() {
 let chatCount = -1;
 function renderChat() {
   const c = S.chat || { messages: [], running: false };
-  $("chat-target").textContent = c.target ? "· " + c.target : "· new task";
+  const targetSpace = c.target && S.spaces.find((x) => x.name === c.target);
+  $("chat-target").textContent = c.target ? "· " + (targetSpace?.label || c.target) : "· new task";
+  $("chat-target").title = c.target || "";
   // A new task uses the picked agent; an existing chat keeps the agent it started with.
   const agent = c.agent || pickedAgent();
   const label = agent === "qwen" ? "Qwen" : agent === "sequence" ? "The sequence" : "Claude";
@@ -290,7 +320,7 @@ function renderSequences() {
     const meta = el("div", "meta");
     meta.append(el("span", "name", q.name));
     const last = q.running ? "Running…" : q.nextRun ? `Next: ${whenText(q.nextRun)}` : q.lastRun ? `Last run: ${q.lastRun.state}` : "Not run yet";
-    meta.append(el("span", "sub", `${q.steps.length} step${q.steps.length === 1 ? "" : "s"} · ${last}`));
+    meta.append(el("span", "sub", `${q.steps.length} step${q.steps.length === 1 ? "" : "s"} · ${q.agent === "qwen" ? "Qwen" : "Claude"} · ${last}`));
     li.append(meta);
     const run = el("button", "ghost run", q.running ? "◼" : "▶");
     run.type = "button";
@@ -313,7 +343,8 @@ function showSpaceByName(name) {
 }
 
 function openSeq(q) {
-  seqDraft = q ? JSON.parse(JSON.stringify({ id: q.id, name: q.name, steps: q.steps, schedule: q.schedule || { mode: "off" } })) : { id: "", name: "", steps: [newStep()], schedule: { mode: "off" } };
+  seqDraft = q ? JSON.parse(JSON.stringify({ id: q.id, name: q.name, steps: q.steps, agent: q.agent || "claude", schedule: q.schedule || { mode: "off" } })) : { id: "", name: "", steps: [newStep()], agent: "claude", schedule: { mode: "off" } };
+  $("seq-agent").value = seqDraft.agent;
   const sch = seqDraft.schedule;
   $("sch-mode").value = sch.mode || "off";
   $("sch-day").value = String(sch.day ?? 1);
@@ -403,6 +434,7 @@ $("seq-review").onchange = () => { selStep().review = $("seq-review").checked; r
 $("seq-yes").onchange = () => { selStep().yes = $("seq-yes").value; renderSeqFlow(); };
 $("seq-no").onchange = () => { selStep().no = $("seq-no").value; renderSeqFlow(); };
 $("seq-name").oninput = () => { seqDraft.name = $("seq-name").value; };
+$("seq-agent").onchange = () => { seqDraft.agent = $("seq-agent").value; };
 $("seq-add").onclick = () => {
   seqDraft.steps.splice(seqSel + 1, 0, newStep());
   seqSel = seqSel + 1;
@@ -491,9 +523,12 @@ $("new-seq").onclick = () => openSeq(null);
 
 // the live flow of a running (or finished) sequence, above the chat
 const flowStateText = { running: "Running", paused: "Paused", review: "Waiting for you to check", done: "Finished", failed: "Failed", stopped: "Stopped" };
+let seqShowLog = false; // while a sequence's flow is shown, the chat log shrinks to its latest line
 function renderSeqLive(c) {
   const f = c.flow;
   $("seq-live").hidden = !f;
+  $("chat").classList.toggle("seq-compact", Boolean(f) && !seqShowLog);
+  $("seq-details").textContent = seqShowLog ? "Hide details" : "Show details";
   if (!f) return;
   $("seq-live-name").textContent = f.name;
   $("seq-live-state").textContent = (flowStateText[f.state] || f.state) + (f.item ? ` · item ${f.item}` : "");
@@ -515,6 +550,11 @@ function renderSeqLive(c) {
   $("seq-results").onclick = () => api.send("ui:seqOpenFolder", f.runDir);
 }
 $("seq-pause").onclick = () => api.send("ui:seqControl", "pause");
+$("seq-details").onclick = () => {
+  seqShowLog = !seqShowLog;
+  renderSeqLive(S.chat || {});
+  $("chat-log").scrollTop = $("chat-log").scrollHeight;
+};
 $("seq-step").onclick = () => api.send("ui:seqControl", "step");
 $("seq-continue").onclick = () => api.send("ui:seqControl", "continue");
 

@@ -19,6 +19,7 @@ import path from "node:path";
 import readline from "node:readline";
 import { randomUUID } from "node:crypto";
 import { runClaude, baseRules, defaultModel } from "./claude-run.mjs";
+import { runQwen, structure, qwenModel } from "./qwen-run.mjs";
 
 const opt = { json: false, file: "", runDir: "", space: "", step: false, model: defaultModel(), previous: "", unattended: false };
 const argv = process.argv.slice(2);
@@ -30,6 +31,7 @@ for (let i = 0; i < argv.length; i++) {
   else if (a === "--space") opt.space = argv[++i];
   else if (a === "--step") opt.step = true;
   else if (a === "--model") opt.model = argv[++i];
+  else if (a === "--agent") opt.agent = argv[++i];
   else if (a === "--previous") opt.previous = argv[++i]; // an earlier run's folder, to mark what is new
   else if (a === "--unattended") opt.unattended = true; // a scheduled run: nobody is watching
 }
@@ -43,6 +45,7 @@ if (!steps.length) {
   console.error("This sequence has no steps.");
   process.exit(2);
 }
+const agent = (opt.agent || seq.agent) === "qwen" ? "qwen" : "claude";
 const space = opt.space || `seq-${new Date().toISOString().slice(11, 19).replace(/:/g, "")}`;
 const MAX_STEP_RUNS = 60; // guards against a decision loop that never ends
 const MAX_ITEMS = Number(seq.maxItems) || 20;
@@ -125,6 +128,40 @@ const trim = (v, n = 6000) => {
   return s.length > n ? s.slice(0, n) + "…(cut)" : s;
 };
 
+// Qwen gets a short plain instruction and answers in words; structure() turns the answer
+// into the result shape. Claude returns the shape directly.
+let qwenStarted = false;
+const fellBack = []; // steps Claude finished after Qwen could not
+
+async function agentStep(prompt, { fresh = false, qwenTask, stepText, kind } = {}) {
+  if (agent === "qwen") {
+    let shown = qwenStarted;
+    const sayQ = (type, text) => {
+      say(type, text);
+      if (!shown && type === "action") {
+        shown = true;
+        say("info", `Working in Agent Space "${space}".`); // Tandem shows the Space when it sees this
+      }
+    };
+    const run = runQwen({ task: qwenTask, space, cont: qwenStarted, say: sayQ });
+    current = run;
+    const r = await run;
+    current = null;
+    if (!r.ok) {
+      // Qwen couldn't finish this step: let Claude try it in the same Space, unless the
+      // person is needed (sign-in, takeover) or the run is being stopped.
+      if (stopping || r.needsPerson) return { ok: false, error: r.error };
+      say("info", `Qwen couldn't finish this step (${String(r.error).slice(0, 120)}). Trying it with Claude.`);
+      fellBack.push(stepText);
+      return claudeStep(prompt, { fresh: true });
+    }
+    qwenStarted = true;
+    const data = await structure({ step: stepText, kind, answer: r.text, notes: r.notes, schema: resultSchema });
+    return { ok: true, text: r.text, data };
+  }
+  return claudeStep(prompt, { fresh });
+}
+
 async function claudeStep(prompt, { fresh = false } = {}) {
   const run = runClaude({
     prompt,
@@ -173,9 +210,14 @@ async function runStep(s, i) {
       flow.item = `${k + 1}/${list.length}`;
       sendFlow();
       say("info", `${n}, item ${k + 1} of ${list.length}: ${list[k].title || list[k].name || Object.values(list[k])[0] || ""}`.slice(0, 160));
-      const r = await claudeStep(
+      const r = await agentStep(
         `Job "${flow.name}". The whole job:\n${overview}\n\nYou are on ${n}, for ONE item only.\nStep: ${s.text}\nThis item: ${trim(list[k], 1500)}\n\nDo the step for this item in the Space now. In the structured result, put any new facts about this item as fields of a single object in items.`,
-        { fresh: true },
+        {
+          fresh: true,
+          stepText: s.text,
+          kind: "each",
+          qwenTask: `${s.text}\nDo this for ONE item only: ${trim(list[k], 800)}\nWhen done, answer with the facts you found about this item.`,
+        },
       );
       if (!r.ok) {
         say("error", `Item ${k + 1} failed: ${r.error}`);
@@ -197,12 +239,14 @@ async function runStep(s, i) {
 ${s.text}
 ${results.length ? `\nResult of the previous step: ${trim(results[results.length - 1])}` : ""}
 ${s.kind === "if" ? "\nLook at the Space and the results so far, then set passed to true (yes) or false (no) and explain in the summary." : ""}`;
-  const r = await claudeStep(prompt);
+  const prev = results[results.length - 1];
+  const qwenTask = `${s.text}${s.kind === "if" ? "\nThis is a yes/no check: look at the page, then answer starting with Yes or No, and why." : ""}${prev ? `\nWhat the previous step found: ${prev.summary}${prev.items?.length ? `\n${prev.items.slice(0, 10).map((o) => "- " + Object.values(o).join(" | ").slice(0, 160)).join("\n")}` : ""}` : ""}\nWhen done, answer with everything you found${s.kind === "if" ? "" : " (list every item with its details)"}.`;
+  const r = await agentStep(prompt, { qwenTask, stepText: s.text, kind: s.kind });
   if (!r.ok) throw new Error(r.error);
   return { summary: r.data?.summary || r.text, items: r.data?.items || [], passed: r.data?.passed };
 }
 
-say("info", `▶ Sequence "${flow.name}" with Claude (${opt.model}) in Agent Space "${space}". Results: ${opt.runDir}`);
+say("info", `▶ Sequence "${flow.name}" with ${agent === "qwen" ? `Qwen (${qwenModel()}, on this computer)` : `Claude (${opt.model})`} in Agent Space "${space}". Results: ${opt.runDir}`);
 sendFlow();
 let i = 0;
 let runs = 0;
@@ -269,7 +313,7 @@ if (lastItems.length) {
   const cell = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
   fs.writeFileSync(path.join(opt.runDir, "result.csv"), [cols.map(cell).join(","), ...lastItems.map((o) => cols.map((c) => cell(o[c])).join(","))].join("\n") + "\n");
 }
-const summary = [`${flow.name}`, ...results.map((r) => `Step ${r.step}: ${r.summary}`), ...(newCount != null ? [`${newCount} of ${lastItems.length} rows are new since the last run.`] : []), failure || (stopping ? "Stopped by you." : "Finished.")].join("\n");
+const summary = [`${flow.name}`, ...results.map((r) => `Step ${r.step}: ${r.summary}`), ...(newCount != null ? [`${newCount} of ${lastItems.length} rows are new since the last run.`] : []), ...(fellBack.length ? [`Claude did ${fellBack.length} step${fellBack.length === 1 ? "" : "s"} Qwen could not finish: ${fellBack.map((t) => t.slice(0, 60)).join("; ")}`] : []), failure || (stopping ? "Stopped by you." : "Finished.")].join("\n");
 fs.writeFileSync(path.join(opt.runDir, "summary.txt"), summary + "\n");
 
 flow.current = null;

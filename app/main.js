@@ -280,6 +280,21 @@ function pushUi() {
   }, 16);
 }
 
+// A friendlier name for an Agent Space in the sidebar: the sequence and its start time,
+// or the task that started the chat.
+function spaceLabel(s) {
+  if (s.ownership !== "agent") return null;
+  const c = chats.get(s.name);
+  if (!c) return null;
+  const at = c.started ? new Date(c.started).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
+  if (c.seqId) {
+    const q = sequences.find((x) => x.id === c.seqId);
+    return `${q ? q.name : "Sequence"}${at ? " · " + at : ""}`;
+  }
+  const first = c.messages.find((m) => m.role === "user")?.text;
+  return first ? `${c.agent === "qwen" ? "Qwen" : "Claude"}: ${first.slice(0, 60)}` : null;
+}
+
 function snapshotForUi() {
   return {
     chat: chatView(),
@@ -292,6 +307,7 @@ function snapshotForUi() {
       return {
         id: s.id,
         name: s.name,
+        label: spaceLabel(s),
         ownership: s.ownership,
         createdBy: s.createdBy,
         profileId: s.profileId,
@@ -381,7 +397,14 @@ function registerIpc() {
     state.addProfile(name);
     pushUi();
   });
-  ipcMain.on("ui:closeSpace", (_e, id) => closeSpace(state.spaces.get(id)));
+  ipcMain.on("ui:closeSpace", (_e, id) => {
+    const s = state.spaces.get(id);
+    // closing an Agent Space also stops its agent and drops its chat
+    const c = s && chats.get(s.name);
+    if (c?.proc) c.proc.stdin ? c.proc.stdin.write("stop\n") : c.proc.kill("SIGTERM");
+    if (c) chats.delete(s.name);
+    closeSpace(s);
+  });
   ipcMain.on("ui:renameSpace", (_e, { id, name }) => {
     const s = state.spaces.get(id);
     if (s && name) {
@@ -545,7 +568,7 @@ function agentSend(input) {
   } else {
     const agent = picked.agent === "qwen" ? "qwen" : "claude";
     name = `${agent}-${new Date().toISOString().slice(11, 19).replace(/:/g, "")}`;
-    chat = { messages: [], proc: null, agent };
+    chat = { messages: [], proc: null, agent, started: new Date().toISOString() };
     chats.set(name, chat);
   }
   const context = chat.messages
@@ -556,11 +579,25 @@ function agentSend(input) {
   chat.messages.push({ role: "user", type: "user", text });
 
   const script = path.join(here, "..", "agent", chat.agent === "qwen" ? "tandem-qwen.mjs" : "tandem-claude.mjs");
-  // a follow-up in a Sequence's Space is a Claude chat that starts fresh there
-  if (chat.agent === "sequence") cont = false;
+  // a follow-up in a Sequence's Space is a Claude chat that starts there, told about the run
+  let ctx = context;
+  if (chat.agent === "sequence") {
+    cont = false;
+    const q = sequences.find((x) => x.id === chat.seqId);
+    const f = chat.flow;
+    let found = "";
+    try { found = fs.readFileSync(path.join(f?.runDir || "", "summary.txt"), "utf8"); } catch {}
+    if (!found) found = chat.messages.filter((m) => m.type === "note").map((m) => m.text).join("\n");
+    ctx = [
+      `This Space ran the sequence "${q?.name || "?"}" (${f?.state || "unknown state"}). Its steps:`,
+      ...(f?.steps || q?.steps || []).map((st, i) => `${i + 1}. [${st.kind}] ${st.text}${f?.done?.includes(st.id) ? " (done)" : f?.current === st.id ? " (stopped here)" : ""}`),
+      found ? `What it found:\n${found.slice(0, 3000)}` : "",
+      f?.runDir ? `Its results are saved in ${f.runDir}.` : "",
+    ].filter(Boolean).join("\n");
+  }
   const args = [script, "--json", "--no-finish", "--space", name];
   if (cont) args.push("--continue");
-  if (context) args.push("--context", context);
+  if (ctx) args.push("--context", ctx);
   args.push(text);
   startAgent(chat, name, args, { showOnStart: !cont });
 }
@@ -656,6 +693,7 @@ function seqSave(input) {
     id: String(input.id || Date.now().toString(36)).replace(/[^a-z0-9]/gi, ""),
     name: String(input.name || "Untitled sequence").trim().slice(0, 80) || "Untitled sequence",
     steps: (input.steps || []).map(cleanStep).filter((st) => st.text.trim()),
+    agent: input.agent === "qwen" ? "qwen" : "claude",
     schedule: cleanSchedule(input.schedule),
   };
   const old = sequences.find((x) => x.id === q.id);
@@ -755,6 +793,7 @@ function seqRun({ id, stepMode, scheduled = false }) {
   const args = [path.join(here, "..", "agent", "tandem-sequence.mjs"), "--json", "--file", path.join(runDir, "sequence.json"), "--run-dir", runDir, "--space", name];
   if (stepMode) args.push("--step");
   if (scheduled) args.push("--unattended");
+  args.push("--agent", q.agent === "qwen" ? "qwen" : "claude");
   const prev = [...(q.runs || []), q.lastRun].filter(Boolean).find((r) => r.state === "done" && r.dir && fs.existsSync(path.join(r.dir, "result.json")));
   if (prev) args.push("--previous", prev.dir);
   // a scheduled run works in the background; a run you started is shown so you can watch

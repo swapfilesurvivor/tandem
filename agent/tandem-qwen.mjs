@@ -12,6 +12,13 @@ import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fs.realpathSync(fileURLToPath(import.meta.url)));
 const CLI = process.env.TANDEM_BROWSER || (fs.existsSync(path.join(here, "..", "cli", "tandem-browser.mjs")) ? path.join(here, "..", "cli", "tandem-browser.mjs") : "tandem-browser");
+// 8k tokens of context keeps the 8B model entirely on an 8 GB GPU; 16k spills onto the
+// CPU and runs several times slower. Page outlines are trimmed to fit.
+const CTX = Number(process.env.TANDEM_QWEN_CTX) || 8192;
+const PAGE_CHARS = CTX >= 16384 ? 12000 : 6500;
+// Ollama keeps a safety margin and leaves part of the model on the CPU; at 8k context the
+// whole model fits an 8 GB GPU, so ask for every layer there (TANDEM_QWEN_GPU_LAYERS=0 to let Ollama decide).
+const GPU_LAYERS = process.env.TANDEM_QWEN_GPU_LAYERS !== undefined ? Number(process.env.TANDEM_QWEN_GPU_LAYERS) : CTX <= 8192 ? 999 : 0;
 const OLLAMA = process.env.OLLAMA_HOST ? `http://${process.env.OLLAMA_HOST.replace(/^https?:\/\//, "")}` : "http://127.0.0.1:11434";
 
 // ---- arguments -----------------------------------------------------------------
@@ -180,6 +187,8 @@ Rules:
 - Never type passwords, card numbers or personal data, never buy, post, send or delete:
   use "ask" instead, so the user does it.
 - When the snapshot already shows the answer, use "done" right away with the facts.
+- After typing into a search box, run the search: press Enter or click its Search button.
+- A filter or dropdown button usually opens a list: after clicking it, pick an option from what APPEARED instead of clicking the button again.
 - To find a fact on a long page, use read text instead of scrolling again and again.
 - Whenever you learn a fact the goal needs, put it in "note". NOTES are shown to you
   every turn: trust them and do not look the fact up again.
@@ -196,7 +205,7 @@ async function chat(messages) {
       messages,
       stream: false,
       format: "json",
-      options: { temperature: 0.2, num_ctx: 16384 },
+      options: { temperature: 0.2, num_ctx: CTX, ...(GPU_LAYERS ? { num_gpu: GPU_LAYERS } : {}) },
       keep_alive: "10m",
     }),
   });
@@ -230,12 +239,25 @@ function tabList(st, origins) {
 }
 
 // What the last action did, beyond the snapshot: new or closed tabs, navigation.
+// role + name of each element line of a snapshot (mapped to how to show it, with its ref),
+// to see what a click opened or closed. Refs can change on a redraw, so they are not compared.
+function elementNames(snapshot) {
+  const out = new Map();
+  for (const line of String(snapshot || "").split("\n")) {
+    const m = /^\s*-?\s*(\w+)\s+"([^"]{1,80})"[^\n]*\[ref=(\d+)/.exec(line);
+    if (m && !out.has(`${m[1]} "${m[2]}"`)) out.set(`${m[1]} "${m[2]}"`, `${m[1]} "${m[2]}" [ref=${m[3]}]`);
+  }
+  return out;
+}
+
 function changeNote(st) {
   const bits = [];
   if (st.newTab) bits.push(`your last action opened a NEW TAB (${st.newTab}); you are now working in it, and the page above is that tab`);
   if (st.closedTabs?.length) bits.push(`tab ${st.closedTabs.join(", ")} closed`);
   if (st.note) bits.push(st.note);
-  if (!st.newTab && st.ok && st.urlChanged === false && st.titleChanged === false) bits.push("the address and title did not change");
+  if (st.appeared?.length) bits.push(`these elements APPEARED after your action (a menu, dropdown or dialog may have opened; pick from them next): ${st.appeared.join("; ")}`);
+  if (st.disappeared) bits.push(`${st.disappeared} elements disappeared (clicking the same thing again may just close what opened)`);
+  if (!st.newTab && st.ok && st.urlChanged === false && st.titleChanged === false && !st.appeared?.length) bits.push("the address and title did not change");
   return bits.length ? `\nWHAT CHANGED: ${bits.join("; ")}.\n` : "";
 }
 
@@ -246,12 +268,14 @@ function passwordHint(st) {
     : "";
 }
 
-function trimSnapshot(s, max = 12000) {
+function trimSnapshot(s, max = PAGE_CHARS) {
   if (!s) return "(empty)";
   return s.length > max ? s.slice(0, max) + "\n... (snapshot cut here; use read text or search the page for the rest)" : s;
 }
 
 // The stable locator the snapshot gives an element ([ref=N, loc=role:link[name="..."]]).
+const SIGN_IN_BUTTON = /\b(sign|log)\s?in with\b|\bcontinue with (google|apple|linkedin|facebook|microsoft|github|email)\b|accounts\.google\.com|appleid\.apple\.com/i;
+
 function locFor(snapshot, ref) {
   const line = String(snapshot || "").split("\n").find((l) => new RegExp(`\\[ref=${Number(ref)}[,\\]]`).test(l));
   const m = line && /loc=(.*)\]\s*$/.exec(line);
@@ -317,7 +341,7 @@ function actionScript(a, snapshot) {
       if (a.what === "html") {
         return `out.read = await page.evaluate((sel) => { const el = sel ? document.querySelector(sel) : document.body; return el ? el.outerHTML.replace(/<(script|style|svg)[\\s\\S]*?<\\/\\1>/gi, "").slice(0, 8000) : "(no element matches " + sel + ")"; }, ${JSON.stringify(a.selector || "")});`;
       }
-      return `out.read = await page.evaluate(() => document.body.innerText.replace(/\\n{3,}/g, "\\n\\n").slice(0, 12000));`;
+      return `out.read = await page.evaluate(() => document.body.innerText.replace(/\\n{3,}/g, "\\n\\n").slice(0, ${PAGE_CHARS}));`;
     case "new_tab": {
       let url = String(a.url || "about:blank").trim();
       if (!/^[a-z]+:/i.test(url)) url = "https://" + url;
@@ -528,6 +552,25 @@ Reply with one JSON action.`;
       await finish();
       return 0;
     }
+    // Signing in is always the person's step: never click "Sign in with Google" and the like,
+    // whatever the goal says.
+    if (a.action === "click") {
+      const label = `${a.text || ""} ${a.ref ? locFor(state.snapshot, a.ref) || "" : ""} ${a.css || ""}`;
+      if (SIGN_IN_BUTTON.test(label)) {
+        say("ask", "Signing in is your step: I don't press sign-in buttons. Take over, sign in, hand the Space back and tell me to continue.");
+        await finish();
+        return 0;
+      }
+    }
+    // The same action three times in a row is refused: make Qwen try something else.
+    const sig = describe(a);
+    const lastSigs = history.slice(-3).map((h) => h.split(" → ")[0]);
+    const last6 = history.slice(-6).map((h) => h.split(" → ")[0]);
+    if ((lastSigs.length === 3 && lastSigs.every((x) => x === sig)) || (a.action === "click" && last6.filter((x) => x === sig).length >= 3)) {
+      history.push(`${sig} → REFUSED: you already did exactly this 3 times in a row and it did not help. Choose a DIFFERENT action (another element, pressing Enter, a different button, or done/ask).`);
+      say("info", `Refused a 4th "${sig}" in a row; asking for a different action.`);
+      continue;
+    }
     const body = actionScript(a, state.snapshot);
     if (!body) {
       history.push(`unknown action ${JSON.stringify(a.action)}`);
@@ -537,7 +580,15 @@ Reply with one JSON action.`;
     say("action", `${describe(a)}  (${secs}s)`);
     const before = state.url;
     const from = current;
+    const oldElems = elementNames(state.snapshot);
     state = await round(body, { follow: a.action !== "new_tab" && a.action !== "switch_tab" });
+    if (state.ok && !state.newTab && state.url === before) {
+      const now = elementNames(state.snapshot);
+      const fresh = [...now].filter(([k]) => !oldElems.has(k)).map(([, v]) => v);
+      const gone = [...oldElems.keys()].filter((k) => !now.has(k));
+      if (fresh.length) state.appeared = fresh.slice(0, 15);
+      if (gone.length) state.disappeared = gone.length;
+    }
     lastRead = state.read || null;
     if (state.label) current = state.label;
     if (state.newTab) origins[state.newTab] = `opened from ${from} by your action "${describe(a)}"`;

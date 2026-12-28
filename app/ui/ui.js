@@ -133,7 +133,7 @@ function renderBanner() {
     action.textContent = "Hand back to agent";
     action.onclick = () => api.send("ui:handBack", s.id);
   }
-  requestAnimationFrame(() => api.send("ui:top", $("top").getBoundingClientRect().height));
+  requestAnimationFrame(sendTop);
 }
 
 let chatCount = -1;
@@ -310,7 +310,12 @@ document.addEventListener("keydown", (e) => {
   if (e.ctrlKey && e.key.toLowerCase() === "t") api.send("ui:newTab");
   if (e.ctrlKey && e.key.toLowerCase() === "l") $("url").focus();
 });
-window.addEventListener("resize", () => api.send("ui:top", $("top").getBoundingClientRect().height));
+// While a dialog is open the page view stays out of its way; otherwise it sits under the top bar.
+function sendTop() {
+  const dialogOpen = ["dialog", "storage-dialog", "import-dialog"].some((id) => !$(id).hidden);
+  api.send("ui:top", dialogOpen ? window.innerHeight : $("top").getBoundingClientRect().height);
+}
+window.addEventListener("resize", sendTop);
 
 api.onState(render);
 api.ready().then(render);

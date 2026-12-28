@@ -365,13 +365,13 @@ class Connection {
   }
 
   // Requests the bridge sends on its own behalf; replies never reach the client.
-  internal(method, params = {}) {
+  internal(method, params = {}, sessionId) {
     this.internalId ??= 1_000_000_000;
     const id = ++this.internalId;
     (this.internalWaits ||= new Map());
     return new Promise((resolve, reject) => {
       this.internalWaits.set(id, { resolve, reject });
-      this.toBrowser({ id, method, params });
+      this.toBrowser(sessionId ? { id, method, params, sessionId } : { id, method, params });
     });
   }
 
@@ -399,11 +399,20 @@ class Connection {
       const { sessionId } = await this.internal("Target.attachToTarget", { targetId, flatten: true });
       this.sessions.set(sessionId, targetId);
       (this.pageSessions ||= new Map()).set(sessionId, targetId);
+      this.emulateFocus(sessionId);
       this.announced.add(targetId);
       this.send({ t: "cdp", msg: JSON.stringify({ method: "Target.attachedToTarget", params: { sessionId, targetInfo: { ...targetInfo, attached: true }, waitingForDebugger: false } }) });
     } catch {
       this.attached.delete(targetId);
     }
+  }
+
+  // An agent tab is rarely the window's focused view, and Chromium then drops
+  // synthetic mouse presses (moves still arrive). Tell the page it has focus, as
+  // Playwright does for every page, so clicks land. Sent before the attach reply,
+  // so it is in place before the client's first input.
+  emulateFocus(sessionId) {
+    this.internal("Emulation.setFocusEmulationEnabled", { enabled: true }, sessionId).catch(() => {});
   }
 
   isPageSession(sessionId, owner) {
@@ -421,7 +430,7 @@ class Connection {
     } catch {
       return;
     }
-    if (msg.id !== undefined && !msg.sessionId && this.internalWaits?.has(msg.id)) {
+    if (msg.id !== undefined && this.internalWaits?.has(msg.id)) {
       const w = this.internalWaits.get(msg.id);
       this.internalWaits.delete(msg.id);
       return msg.error ? w.reject(new Error(msg.error.message)) : w.resolve(msg.result);
@@ -438,6 +447,7 @@ class Connection {
       if (req.method === "Target.attachToTarget" && msg.result?.sessionId) {
         this.sessions.set(msg.result.sessionId, req.params.targetId);
         (this.pageSessions ||= new Map()).set(msg.result.sessionId, req.params.targetId);
+        this.emulateFocus(msg.result.sessionId);
       }
       if (req.method === "Target.detachFromTarget" && req.params.sessionId) {
         this.sessions.delete(req.params.sessionId);

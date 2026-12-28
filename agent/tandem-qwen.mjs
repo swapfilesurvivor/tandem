@@ -60,7 +60,7 @@ function say(type, text) {
 // ---- tandem-browser rounds -------------------------------------------------------
 let current = "p1"; // the tab the agent is working in
 
-function round(body) {
+function round(body, { follow = true } = {}) {
   const script = `
 const task = await useTaskSpace(${JSON.stringify(space)});
 const out = { ok: true };
@@ -70,14 +70,22 @@ catch {
   // that tab was closed: carry on in another open one, or a new one
   const open = (await task.tabs()).filter((t) => t.label);
   page = open.length ? task.page(open[0].label) : await task.newPage();
-  out.note = "Tab ${current} was closed; now in " + page.label + ".";
+  out.note = "Tab ${current} was closed (a sign-in popup closes itself when done); now in " + page.label + ".";
 }
+const labelsOf = async () => { try { return (await task.tabs()).filter((t) => t.label).map((t) => t.label); } catch { return []; } };
+const before = { tabs: await labelsOf(), url: await page.url().catch(() => ""), title: await page.title().catch(() => "") };
 try {
 ${body}
 } catch (e) {
   out.ok = false;
   out.error = String(e?.message || e).split("\\n").slice(0, 3).join(" ");
 }
+${follow ? `// Follow a tab the action opened (a sign-in page, a popup, target=_blank).
+let after = await labelsOf();
+let fresh = after.filter((l) => !before.tabs.includes(l));
+if (!fresh.length && after.length === before.tabs.length) { await page.waitForTimeout(600).catch(() => {}); after = await labelsOf(); fresh = after.filter((l) => !before.tabs.includes(l)); }
+if (fresh.length) { page = task.page(fresh[fresh.length - 1]); out.newTab = page.label; }
+out.closedTabs = before.tabs.filter((l) => !after.includes(l));` : ""}
 try { await page.waitForLoadState("domcontentloaded", { timeout: 8000 }); } catch {}
 out.label = page.label;
 try {
@@ -86,6 +94,12 @@ try {
   out.snapshot = await page.snapshot();
 } catch (e) {
   out.snapshot = "(could not read the page: " + String(e?.message || e).split(String.fromCharCode(10))[0] + ")";
+}
+out.urlChanged = out.url !== before.url;
+out.titleChanged = out.title !== before.title;
+// A screenshot when the text is not enough: a new tab, or a page with little text.
+if (out.newTab || (out.snapshot || "").length < 400) {
+  try { await page.screenshot({ path: ${JSON.stringify(SHOT)} }); out.autoShot = true; } catch {}
 }
 try { out.tabs = (await task.tabs()).filter(t => t.label).map(t => t.label + ' "' + (t.title || "").slice(0, 60) + '"'); } catch {}
 console.log("@@STATE " + JSON.stringify(out));
@@ -187,6 +201,33 @@ function parseAction(text) {
   return null;
 }
 
+// The task's tabs, where each came from, and which one Qwen is in.
+function tabList(st, origins) {
+  if (!(st.tabs?.length > 1)) return "";
+  const lines = st.tabs.map((t) => {
+    const label = t.split(" ")[0];
+    return `  ${label === current ? "▶" : " "} ${t}${origins[label] ? ` — ${origins[label]}` : ""}`;
+  });
+  return `TABS IN THIS TASK (▶ = the one you are in; switch_tab to change):\n${lines.join("\n")}\n`;
+}
+
+// What the last action did, beyond the snapshot: new or closed tabs, navigation.
+function changeNote(st) {
+  const bits = [];
+  if (st.newTab) bits.push(`your last action opened a NEW TAB (${st.newTab}); you are now working in it, and the page above is that tab`);
+  if (st.closedTabs?.length) bits.push(`tab ${st.closedTabs.join(", ")} closed`);
+  if (st.note) bits.push(st.note);
+  if (!st.newTab && st.ok && st.urlChanged === false && st.titleChanged === false) bits.push("the address and title did not change");
+  return bits.length ? `\nWHAT CHANGED: ${bits.join("; ")}.\n` : "";
+}
+
+// Sign-in pages: the person types their own password.
+function passwordHint(st) {
+  return /(textbox|input)[^\n]*(password|passcode|one-time code|verification code)/i.test(st.snapshot || "")
+    ? `\nThis page asks for a password or code. Do not type it. Fill in the username or email if the goal gives one, then use "ask" to tell the user to sign in (they click Take over in Tandem, sign in, and hand back).\n`
+    : "";
+}
+
 function trimSnapshot(s, max = 9000) {
   if (!s) return "(empty)";
   return s.length > max ? s.slice(0, max) + "\n... (snapshot cut; scroll for more)" : s;
@@ -273,6 +314,8 @@ console.log("@@STATE " + JSON.stringify({ ok: true, url: await page.url(), title
   let pendingImage = null;
   let lastRead = null;
   const notes = [];
+  // Where each tab came from, so Qwen can tell a sign-in tab from the page that opened it.
+  const origins = { p1: "the task's first tab" };
   let state = first;
   for (let step = 1; step <= opt.steps; step++) {
     const last3 = history.slice(-3).map((h) => h.split(" → ")[0]);
@@ -289,15 +332,15 @@ NOTES: ${notes.length ? notes.join(" | ") : "(none)"}
 STEPS SO FAR:
 ${recent}
 
-${state.ok ? "" : `LAST ACTION FAILED: ${state.error}\n\n`}${state.tabs?.length > 1 ? `TABS: ${state.tabs.join(", ")} (you are in ${current})\n` : ""}CURRENT PAGE: ${state.title} — ${state.url}
+${state.ok ? "" : `LAST ACTION FAILED: ${state.error}\n\n`}${tabList(state, origins)}CURRENT PAGE: ${state.title} — ${state.url}
 ${trimSnapshot(state.snapshot)}
-${lastRead ? `\nRESULT OF YOUR READ:\n${lastRead}\n` : ""}${repeatHint}${prevTurn}
+${lastRead ? `\nRESULT OF YOUR READ:\n${lastRead}\n` : ""}${changeNote(state)}${passwordHint(state)}${repeatHint}${prevTurn}
 
 Reply with one JSON action.`;
     const t0 = Date.now();
     const msg = { role: "user", content: user };
     if (pendingImage) {
-      msg.content += "\n\nThe attached image is a screenshot of the page you asked to look at.";
+      msg.content += "\n\nThe attached image is a screenshot of the current page.";
       msg.images = [pendingImage];
       pendingImage = null;
     }
@@ -332,20 +375,28 @@ Reply with one JSON action.`;
     }
     say("action", `${describe(a)}  (${secs}s)`);
     const before = state.url;
-    state = await round(body);
+    const from = current;
+    state = await round(body, { follow: a.action !== "new_tab" && a.action !== "switch_tab" });
     lastRead = state.read || null;
     if (state.label) current = state.label;
+    if (state.newTab) origins[state.newTab] = `opened from ${from} by your action "${describe(a)}"`;
+    if (a.action === "new_tab" && state.label && !origins[state.label]) origins[state.label] = "opened by you (new_tab)";
     if (state.fatal) {
       say("error", "Tandem closed or is not running.");
       return 1;
     }
-    if (a.action === "look" && state.ok) {
+    if ((a.action === "look" && state.ok) || state.autoShot) {
       try {
         pendingImage = fs.readFileSync(SHOT).toString("base64");
         fs.rmSync(SHOT, { force: true });
       } catch {}
     }
-    const result = state.ok ? (a.action === "read" ? "read shown below" : a.action === "look" ? "screenshot attached" : state.url !== before ? `now at ${state.title}` : "ok") : `FAILED: ${state.error}`;
+    if (state.newTab) say("info", `↪ a new tab opened (${state.newTab}): ${state.title || state.url}. Following it.`);
+    const result = state.ok
+      ? (a.action === "read" ? "read shown below" : a.action === "look" ? "screenshot attached"
+        : state.newTab ? `opened a new tab ${state.newTab} (${state.title}); you are in it now`
+        : state.url !== before ? `now at ${state.title}` : state.titleChanged ? "page changed" : "no visible change")
+      : `FAILED: ${state.error}`;
     if (!state.ok) say("error", state.error);
     history.push(`${describe(a)} → ${result}${a.thought ? ` (because: ${String(a.thought).slice(0, 140)})` : ""}`);
     if (state.error && /hard stop|user control|USER_IN_CONTROL/i.test(state.error)) {

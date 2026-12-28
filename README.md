@@ -11,7 +11,9 @@ Tandem speaks the same agent interface as [ego lite](https://github.com/citrolab
 which ships for macOS and Windows only, and bundles ego lite's open-source agent
 harness. Agents drive Tandem with the `tandem-browser` command and its Skill.
 
-![Tandem](assets/icon-256.png)
+![Qwen, a local model, researches a question, plans, reads Wikipedia and checks the answer on YC's own site, all in its own Agent Space](docs/demo.gif)
+
+*Above, at 5× speed: the built-in Qwen agent gets "Who founded Y Combinator and who is its president?". It searches, writes a plan, reads Wikipedia, checks YC's own site and answers, in its own Space next to yours.*
 
 ## Install
 

@@ -459,7 +459,11 @@ console.log("@@STATE " + JSON.stringify({ ok: true, note: loadNote || undefined,
     const reads = history.slice(-2).filter((h) => h.startsWith("read ")).length === 2
       ? '\nYou have read the page twice already. To click something you saw in the text, use {"action":"click","text":"<its exact visible text>"} now.'
       : "";
-    const repeatHint = reads || unreachable || (last3.length === 3 && new Set(last3).size === 1
+    const kinds = history.slice(-4).map((h) => h.split(" ")[0]);
+    const pingPong = kinds.length === 4 && kinds[1] === "back" && kinds[3] === "back" && kinds[0] === kinds[2]
+      ? "\nYou keep opening something and going back. Stop doing that. If NOTES or the page already answer the goal, use done now; otherwise pick a different element (for example a link whose text is the thing you need, like \"25 comments\")."
+      : "";
+    const repeatHint = pingPong || reads || unreachable || (last3.length === 3 && new Set(last3).size === 1
       ? "\nYou have repeated the same action 3 times. Do something different (read text, another link, go back, or answer)."
       : "");
     const recent = history.slice(-8).map((h, i) => `${i + 1}. ${h}`).join("\n") || "(none yet)";

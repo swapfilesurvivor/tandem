@@ -13,6 +13,7 @@
     <ul id="user-spaces" class="spaces"></ul>
     <button id="new-space" class="ghost">+ New Space</button>
     <button id="open-storage" class="ghost">⚙ Site storage</button>
+    <button id="open-import" class="ghost">⇩ Import logins</button>
     <div class="section-label">Agent Spaces</div>
     <ul id="agent-spaces" class="spaces"></ul>
     <p id="agent-empty" class="hint">When an agent starts a task, its Space shows up here. It works there without touching your tabs.</p>
@@ -83,6 +84,21 @@
       <div class="row">
         <span class="spacer"></span>
         <button type="button" id="storage-close" class="ghost">Done</button>
+      </div>
+    </form>
+  </div>
+  <div id="import-dialog" class="dialog" hidden>
+    <form id="import-form">
+      <h3>Import logins</h3>
+      <p class="hint">Copy your logins for chosen sites from another browser on this computer, so you are signed in here too. Use it for sites that refuse to sign in inside Tandem, like Google. Nothing leaves your computer.</p>
+      <label>From <select id="import-from"></select></label>
+      <label>Sites <input id="import-sites" value="google.com, youtube.com" spellcheck="false"></label>
+      <p class="hint" id="import-target"></p>
+      <p id="import-result" hidden></p>
+      <div class="row">
+        <span class="spacer"></span>
+        <button type="button" id="import-close" class="ghost">Close</button>
+        <button type="submit" id="import-go">Import</button>
       </div>
     </form>
   </div>

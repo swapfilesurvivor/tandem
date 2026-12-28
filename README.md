@@ -112,6 +112,17 @@ switch tabs, and take a screenshot when the text is not enough. It stops and
 asks you before passwords, payments, buying, posting, sending or deleting.
 An orange agent cursor shows where it points; your own mouse never moves.
 
+## Import logins (Google and others)
+
+Google refuses to sign in inside Electron-based browsers, Tandem included. Sign
+in with Chrome, Chromium, Brave or Edge instead, then use **⇩ Import logins**
+in the sidebar: pick the browser profile and the sites (google.com,
+youtube.com by default), and Tandem copies those logins into the profile of the
+Space you are looking at. It reads the browser's cookie file on your computer
+and unlocks it with the browser's key from your system keyring; nothing leaves
+your computer. Spaces in that profile, Agent Spaces included, can use the
+logins.
+
 ## Site storage
 
 Some sites ask for storage access, for example Google when it is embedded in
@@ -158,7 +169,6 @@ npm run dist         # build the AppImage into dist/
 
 ## Not yet
 
-- Importing logins and cookies from Chrome (ego lite offers this).
 - Refs for buttons inside cross-origin iframes (their text still shows).
 - Agent Spaces do not survive a browser restart.
 - Puppeteer 22+ over CDP (it expects Chrome's "tab" targets). Playwright works.

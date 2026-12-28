@@ -40,7 +40,7 @@ button.icon:disabled { opacity: .35; cursor: default; background: none; }
 .spaces .sub { color: var(--muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .spaces .close { visibility: hidden; border: none; background: none; padding: 0 4px; color: var(--muted); }
 .spaces li:hover .close { visibility: visible; }
-#new-space, #open-storage { width: 100%; text-align: left; margin-top: 4px; color: var(--muted); }
+#new-space, #open-storage, #open-import { width: 100%; text-align: left; margin-top: 4px; color: var(--muted); }
 .hint { color: var(--muted); font-size: 11.5px; margin: 6px; }
 @keyframes pulse { 50% { opacity: .35; } }
 
@@ -75,6 +75,12 @@ button.icon:disabled { opacity: .35; cursor: default; background: none; }
 
 #dialog { position: fixed; inset: 0; background: rgba(35,33,28,.35); display: grid; place-items: center; z-index: 10; }
 #dialog[hidden] { display: none; }
+#import-dialog { position: fixed; inset: 0; background: rgba(35,33,28,.35); display: grid; place-items: center; z-index: 10; }
+#import-dialog[hidden] { display: none; }
+#import-form label { display: block; margin: 10px 0; color: var(--muted); }
+#import-form input, #import-form select { display: block; width: 100%; margin-top: 4px; padding: 7px 9px; font: inherit; border: 1px solid rgba(0,0,0,.15); border-radius: 7px; box-sizing: border-box; }
+#import-result { margin: 8px 0; padding: 8px 10px; border-radius: 7px; background: #eef5f1; }
+#import-result.bad { background: #fbeaea; }
 #storage-dialog { position: fixed; inset: 0; background: rgba(35,33,28,.35); display: grid; place-items: center; z-index: 10; }
 #storage-dialog[hidden] { display: none; }
 #storage-dialog form { width: 400px; }
@@ -84,8 +90,8 @@ button.icon:disabled { opacity: .35; cursor: default; background: none; }
 #storage-list li span { flex: 1; }
 #storage-list .empty { color: var(--muted); }
 #storage-site { flex: 1; }
-#space-form, #storage-form { background: #fff; border-radius: 12px; padding: 18px 20px; width: 360px; box-shadow: 0 10px 40px rgba(0,0,0,.2); }
-#space-form h3, #storage-form h3 { margin: 0 0 12px; }
+#space-form, #storage-form, #import-form { background: #fff; border-radius: 12px; padding: 18px 20px; width: 360px; box-shadow: 0 10px 40px rgba(0,0,0,.2); }
+#space-form h3, #storage-form h3, #import-form h3 { margin: 0 0 12px; }
 #space-form label { display: block; margin: 10px 0; color: var(--muted); }
 #space-form input, #space-form select { display: block; width: 100%; margin-top: 4px; padding: 7px 9px; font: inherit;
   border: 1px solid var(--line); border-radius: 7px; color: var(--ink); background: #fff; user-select: text; }

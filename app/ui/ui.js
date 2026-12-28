@@ -203,6 +203,42 @@ $("storage-form").onsubmit = (e) => {
   $("storage-site").value = "";
 };
 
+$("open-import").onclick = async () => {
+  $("import-result").hidden = true;
+  $("import-dialog").hidden = false;
+  api.send("ui:top", window.innerHeight);
+  const info = await api.ask("ui:importInfo");
+  const sel = $("import-from");
+  sel.textContent = "";
+  for (const p of info.profiles) {
+    const o = document.createElement("option");
+    o.value = p.id;
+    o.textContent = p.label;
+    sel.append(o);
+  }
+  $("import-go").disabled = !info.profiles.length;
+  $("import-target").textContent = info.profiles.length
+    ? `Into the Tandem profile "${info.target}". Spaces in that profile, including Agent Spaces, can use these logins.`
+    : "No Chrome, Chromium, Brave or Edge profile found on this computer.";
+};
+function closeImport() {
+  $("import-dialog").hidden = true;
+  renderBanner();
+}
+$("import-close").onclick = closeImport;
+$("import-form").onsubmit = async (e) => {
+  e.preventDefault();
+  const out = $("import-result");
+  $("import-go").disabled = true;
+  out.hidden = false;
+  out.className = "";
+  out.textContent = "Importing… (your system may ask to unlock the keyring)";
+  const r = await api.ask("ui:importLogins", { from: $("import-from").value, sites: $("import-sites").value.split(/[\s,]+/) });
+  $("import-go").disabled = false;
+  out.className = r.ok ? "" : "bad";
+  out.textContent = r.message;
+};
+
 $("chat-form").onsubmit = (e) => {
   e.preventDefault();
   const text = $("chat-input").value.trim();
@@ -270,6 +306,7 @@ $("space-form").onsubmit = (e) => {
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && !$("dialog").hidden) closeDialog();
   if (e.key === "Escape" && !$("storage-dialog").hidden) closeStorage();
+  if (e.key === "Escape" && !$("import-dialog").hidden) closeImport();
   if (e.ctrlKey && e.key.toLowerCase() === "t") api.send("ui:newTab");
   if (e.ctrlKey && e.key.toLowerCase() === "l") $("url").focus();
 });

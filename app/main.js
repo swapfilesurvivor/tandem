@@ -5,6 +5,7 @@ import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import { State, EgoError } from "./state.js";
 import { startBridge } from "./bridge.js";
+import { listBrowserProfiles, readBrowserCookies, storeCookies, isBrowserRunning } from "./chrome-import.js";
 import { installSkill } from "./skill-install.js";
 import { spawn } from "node:child_process";
 
@@ -106,6 +107,12 @@ const STORAGE_PERMISSIONS = new Set(["storage-access", "top-level-storage-access
 
 function partitionFor(profileId) {
   return "persist:profile-" + profileId.replace(/[^A-Za-z0-9_-]/g, "_");
+}
+
+// Imported logins go to the profile of the Space you're looking at (if it is yours).
+function importTargetProfile() {
+  const space = state.spaces.get(state.activeSpaceId);
+  return space && space.ownership === "user" ? space.profileId : "Default";
 }
 
 function configureSession(profileId) {
@@ -419,6 +426,28 @@ function registerIpc() {
     answerPermission(id, allow);
   });
   ipcMain.on("ui:storageAdd", (_e, site) => addStorageSite(site));
+  ipcMain.handle("ui:importInfo", () => {
+    const profileId = importTargetProfile();
+    return { profiles: listBrowserProfiles(), target: state.profiles.find((p) => p.id === profileId)?.name || profileId };
+  });
+  ipcMain.handle("ui:importLogins", async (_e, { from, sites }) => {
+    try {
+      const profileId = importTargetProfile();
+      const { browser, sites: clean, cookies, skipped } = await readBrowserCookies(String(from), (sites || []).map(String));
+      if (!cookies.length) return { ok: false, message: `No logins for ${clean.join(", ")} in ${browser}. Sign in there first.` };
+      const { stored, failed } = await storeCookies(configureSession(profileId), cookies);
+      // Reload open tabs of those sites in that profile, so they pick the login up.
+      for (const tab of tabs.values()) {
+        if (tab.space.profileId !== profileId || tab.wc.isDestroyed()) continue;
+        try { const h = new URL(tab.wc.getURL()).hostname; if (clean.some((s) => h === s || h.endsWith("." + s))) tab.wc.reload(); } catch {}
+      }
+      if (failed.length) console.warn("tandem: import skipped", failed.slice(0, 5));
+      const running = isBrowserRunning(String(from).split(":")[0]) ? ` ${browser} is open, so its newest changes may be missing; close it and import again if a site still asks you to sign in.` : "";
+      return { ok: stored > 0, message: `Imported ${stored} cookies for ${clean.join(", ")} from ${browser}.${failed.length + skipped ? ` ${failed.length + skipped} could not be copied.` : ""} Open tabs of those sites were reloaded.${running}` };
+    } catch (e) {
+      return { ok: false, message: String(e?.message || e) };
+    }
+  });
   ipcMain.on("ui:storageRemove", (_e, site) => removeStorageSite(site));
 }
 

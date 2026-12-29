@@ -15,9 +15,11 @@ const server = http.createServer((q, s) => {
   const url = new URL(q.url, "http://x").pathname;
   const send = (body, type = "text/html; charset=utf-8", code = 200, extra = {}) => { s.writeHead(code, { "content-type": type, ...extra }); s.end(body); };
   const m = /^\/case\/(\d+)$/.exec(url);
-  if (m) return send(`<!doctype html><title>Case ${m[1]}</title>` + cases[m[1]][1].replace("OTHER", `http://localhost:${server.address().port}`));
+  if (m) return send(`<!doctype html><title>Case ${m[1]}</title>` + cases[m[1]][1].replace("OTHER", `http://localhost:${server.address().port}`).replace("FROZEN", `http://[::1]:${server.address().port}`));
   if (url.startsWith("/plain/")) return send(`<title>${url.slice(7)}</title><p>${url.slice(7)}</p>`);
   if (url === "/framed") return send(`<button onclick="this.textContent='clicked there'">Other site</button>`);
+  // Its own address: pages that share one also share a process, and this one hangs.
+  if (url === "/frozen") return send(`<button>Frozen ad</button><script>setTimeout(()=>{for(;;);},200)</script>`);
   if (url === "/asks") return send(`<button onclick="document.requestStorageAccess().then(()=>this.textContent='granted',()=>this.textContent='refused')">Ask for storage</button>`);
   if (url === "/outer") return send(`<p>outer</p><iframe src="http://127.0.0.1:${server.address().port}/framed"></iframe>`);
   if (url === "/popup") return send(`<script>opener.postMessage("from popup","*");setTimeout(close,100)</script>`);

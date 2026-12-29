@@ -30,6 +30,18 @@ const paste = `return this.#runObserved((sessionId) => this.#services.withTempor
 if (!bundle.includes(paste)) throw new Error("build-sdk: keyboard.paste changed; update the patch");
 bundle = bundle.replace(paste, () => fs.readFileSync(path.join(root, "scripts", "paste-call.txt"), "utf8").trim());
 bundle = bundle.replace("class ClipboardRestoreError", (m) => fs.readFileSync(path.join(root, "scripts", "paste.txt"), "utf8") + m);
+// Patch 3: a frozen or replaced frame from another site (an ad, mostly) is skipped after 2 s,
+// and not asked again for 10 s.
+// It used to fail every snapshot and click on the page around it, after 15 s each.
+const readFrames = `const readTree = async (session) => {
+            const response = await this.#services.cdp("Page.getFrameTree", {}, session);`;
+const eachFrame = `            .map(readTree));
+        for (const frame of frames)
+            visit(frame);`;
+if (!bundle.includes(readFrames) || !bundle.includes(eachFrame)) throw new Error("build-sdk: #pageDocuments changed; update the patch");
+bundle = bundle
+  .replace(readFrames, () => readFrames.replace("(session) =>", "(session, limit) =>").replace("{}, session)", "{}, session, limit)"))
+  .replace(eachFrame, () => eachFrame.replace(".map(readTree)", ".filter((session) => !(this.quietFrames?.get(session) > Date.now()))\n            .map((session) => readTree(session, 2000).catch(() => { (this.quietFrames ||= new Map()).set(session, Date.now() + 10000); return null; }))").replace("visit(frame)", "if (frame)\n                visit(frame)"));
 fs.writeFileSync(path.join(sdk, "index.js"), bundle);
 fs.copyFileSync(path.join(ego, "LICENSE"), path.join(sdk, "LICENSE-ego-browser"));
 

@@ -52,8 +52,29 @@ async function ensureDebugger(wc) {
       throw new EgoError(`Cannot inspect page: ${e.message}`, "EGO_WEB_CONTENTS_UNAVAILABLE");
     }
   }
-  return (method, params = {}, session) => wc.debugger.sendCommand(method, params, session);
+  // A frame from another site (an ad, mostly) can freeze or be replaced while it is asked, and
+  // then never answers. It gets a time limit, and after one miss it is left out for a while.
+  return (method, params = {}, session) => {
+    if (!session) return wc.debugger.sendCommand(method, params);
+    if (quietUntil.get(session) > Date.now()) return Promise.reject(new Error("the frame does not answer"));
+    return new Promise((resolve, reject) => {
+      const giveUp = () => { quietUntil.set(session, Date.now() + 10000); done(reject)(new Error("the frame does not answer")); };
+      const timer = setTimeout(giveUp, FRAME_ANSWER_MS);
+      const waiting = frameWaits.get(session) || new Set();
+      frameWaits.set(session, waiting.add(giveUp));
+      const done = (settle) => (value) => {
+        clearTimeout(timer);
+        waiting.delete(giveUp);
+        if (!waiting.size) frameWaits.delete(session);
+        settle(value);
+      };
+      wc.debugger.sendCommand(method, params, session).then(done(resolve), done(reject));
+    });
+  };
 }
+const FRAME_ANSWER_MS = 2000;
+const frameWaits = new Map(); // sessionId -> what to call when that frame goes away
+const quietUntil = new Map(); // sessionId -> when to ask that frame again
 
 // Frames from other sites run in their own process, each with its own CDP session.
 const childSessions = new WeakMap(); // wc -> Map(frameId -> sessionId)
@@ -63,22 +84,21 @@ async function otherSiteFrames(wc, send) {
     childSessions.set(wc, (found = new Map()));
     wc.debugger.on("message", (_e, method, params) => {
       if (method === "Target.attachedToTarget" && params.targetInfo.type === "iframe") found.set(params.targetInfo.targetId, params.sessionId);
-      if (method === "Target.detachedFromTarget") for (const [f, s] of found) if (s === params.sessionId) found.delete(f);
+      if (method !== "Target.detachedFromTarget") return;
+      for (const [f, s] of found) if (s === params.sessionId) found.delete(f);
+      for (const giveUp of [...(frameWaits.get(params.sessionId) || [])]) giveUp();
+      quietUntil.delete(params.sessionId);
     });
     wc.debugger.on("detach", () => childSessions.delete(wc));
   }
   const watch = { autoAttach: true, waitForDebuggerOnStart: false, flatten: true };
   await send("Target.setAutoAttach", watch).catch(() => {});
-  // Frames inside those frames: ask each new session in turn.
+  // Frames inside those frames, a few levels deep. (A page that keeps replacing its ads would never run out.)
   const asked = new Set();
-  for (let more = true; more; ) {
-    more = false;
-    for (const s of [...found.values()]) {
-      if (asked.has(s)) continue;
-      asked.add(s);
-      more = true;
-      await send("Target.setAutoAttach", watch, s).catch(() => {});
-    }
+  for (let level = 0; level < 5; level++) {
+    const fresh = [...found.values()].filter((s) => !asked.has(s));
+    if (!fresh.length) break;
+    await Promise.all(fresh.map((s) => (asked.add(s), send("Target.setAutoAttach", watch, s).catch(() => {}))));
   }
   return found;
 }
@@ -134,12 +154,14 @@ export async function takeSnapshot(wc, options = {}) {
   const { frameTree } = await send("Page.getFrameTree");
   const frames = collectFrames(frameTree);
   const sessions = [undefined];
-  for (const [, session] of await otherSiteFrames(wc, send)) {
+  // All at once, so several frozen frames cost one time limit, not one each.
+  await Promise.all([...(await otherSiteFrames(wc, send)).values()].map(async (session) => {
     try {
-      frames.push(...collectFrames((await send("Page.getFrameTree", {}, session)).frameTree, session));
+      const { frameTree: tree } = await send("Page.getFrameTree", {}, session);
+      frames.push(...collectFrames(tree, session));
       sessions.push(session);
-    } catch {} // the frame went away meanwhile
-  }
+    } catch {} // the frame went away or is frozen
+  }));
   const rootIds = new Set([frameTree.frame.id]);
   for (const f of frames) if (f.session && !rootIds.has(f.session)) { rootIds.add(f.session); f.top = true; }
   const mainFrameId = frameTree.frame.id;

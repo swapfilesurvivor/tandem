@@ -22067,8 +22067,8 @@ class Page {
     }
     async #pageDocuments(page, sessionId) {
         const iframeSessions = await this.#frameSessions(page);
-        const readTree = async (session) => {
-            const response = await this.#services.cdp("Page.getFrameTree", {}, session);
+        const readTree = async (session, limit) => {
+            const response = await this.#services.cdp("Page.getFrameTree", {}, session, limit);
             return (response.result || response).frameTree;
         };
         const tree = await readTree(sessionId);
@@ -22094,9 +22094,11 @@ class Page {
         // reach the retry boundary, not persistently expire refs in a live frame.
         const frames = await Promise.all([...new Set(iframeSessions.values())]
             .filter((session) => session !== sessionId)
-            .map(readTree));
+            .filter((session) => !(this.quietFrames?.get(session) > Date.now()))
+            .map((session) => readTree(session, 2000).catch(() => { (this.quietFrames ||= new Map()).set(session, Date.now() + 10000); return null; })));
         for (const frame of frames)
-            visit(frame);
+            if (frame)
+                visit(frame);
         documents.set("", root);
         return documents;
     }

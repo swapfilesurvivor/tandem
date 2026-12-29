@@ -134,6 +134,29 @@ const TOOLS = [
     run: (a, sp) => (needTarget(a), step(sp, `await page.fill(${target(a)}, ${JSON.stringify(String(a.text ?? ""))});` + (a.enter ? `\nawait page.keyboard.press("Enter");\nawait page.waitForTimeout(1500);` : "")).then((r) => pageText(r))),
   },
   {
+    name: "tandem_select",
+    description: "Choose an option in a native <select> dropdown, by its visible label (or value). For custom dropdowns, click them and pick from what appears instead.",
+    inputSchema: { type: "object", properties: { ref: REF, selector: SEL, option: { type: "string", description: "Visible label or value of the option." }, space: SPACE }, required: ["option"] },
+    run: (a, sp) => (needTarget(a), step(sp, `try { await page.selectOption(${target(a)}, { label: ${JSON.stringify(String(a.option))} }); }\ncatch { await page.selectOption(${target(a)}, ${JSON.stringify(String(a.option))}); }\nawait page.waitForTimeout(500);`).then((r) => pageText(r))),
+  },
+  {
+    name: "tandem_upload",
+    description: "Attach a file from this computer to a file field (a resume, a cover letter). Give the field (input[type=file]) or the button that opens the file picker, by ref or selector; without either, the page's first file field is used. path must be absolute.",
+    inputSchema: { type: "object", properties: { path: { type: "string", description: "Absolute path of the file." }, ref: REF, selector: SEL, space: SPACE }, required: ["path"] },
+    run: (a, sp) => {
+      const file = String(a.path || "");
+      if (!path.isAbsolute(file) || !fs.existsSync(file)) return Promise.resolve(`FAILED: no file at ${file} (give an absolute path)`);
+      const t = a.ref == null && a.selector == null ? JSON.stringify("css=input[type=file]") : target(a);
+      return step(sp, `try { await page.setInputFiles(${t}, [${JSON.stringify(file)}]); }
+catch (e) {
+  const chooser = page.waitForFileChooser({ timeout: 8000 });
+  await page.click(${t});
+  await (await chooser).setFiles(${JSON.stringify(file)});
+}
+await page.waitForTimeout(1500);`).then((r) => pageText(r, r.ok === false ? "" : `Attached ${path.basename(file)}.`));
+    },
+  },
+  {
     name: "tandem_press",
     description: "Press a key on the page: Enter, Escape, Tab, PageDown, ArrowDown, or a combination like Control+a.",
     inputSchema: { type: "object", properties: { key: { type: "string" }, space: SPACE }, required: ["key"] },

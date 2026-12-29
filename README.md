@@ -60,9 +60,13 @@ claude mcp add tandem -- tandem-browser mcp
 
 For other clients, add a stdio server with the command `tandem-browser` and the
 argument `mcp`. The tools are `tandem_open`, `tandem_snapshot`, `tandem_click`,
-`tandem_fill`, `tandem_press`, `tandem_scroll`, `tandem_back`, `tandem_read`,
-`tandem_screenshot`, `tandem_new_tab`, `tandem_switch_tab`, `tandem_finish` and
-`tandem_cdp_url`. Set `TANDEM_MCP_SPACE` to choose the Space's name.
+`tandem_fill`, `tandem_select`, `tandem_upload`, `tandem_press`, `tandem_scroll`,
+`tandem_back`, `tandem_read`, `tandem_screenshot`, `tandem_new_tab`,
+`tandem_switch_tab`, `tandem_finish` and `tandem_cdp_url`. Set `TANDEM_MCP_SPACE`
+to choose the Space's name.
+
+Full reference for every interface (MCP, CDP, scripts, the bridge socket, the
+built-in agents and Sequences): [docs/API.md](docs/API.md).
 
 ## Connect any agent: CDP (Playwright)
 

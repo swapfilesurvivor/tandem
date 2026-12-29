@@ -66,7 +66,7 @@ function say(type, text) {
 
 // ---- the browser -------------------------------------------------------------------
 const session = new Session(space, { max: PAGE_CHARS });
-const NAMES = { more: '{"action":"more"}', search: '{"action":"find"}' };
+const NAMES = { signIn: '{"action":"sign_in"}', more: '{"action":"more"}', search: '{"action":"find"}' };
 
 // Qwen's words for an action -> the shared one (see actions.mjs).
 function toAction(a) {
@@ -78,6 +78,7 @@ function toAction(a) {
     case "press": return { do: "press", key: String(a.key || "Enter") };
     case "scroll": return { do: "scroll", direction: a.direction };
     case "back": return { do: "back" };
+    case "sign_in": return { do: "sign_in", user: String(a.user || "") };
     case "wait":
     case "look": return { do: "look", shot: SHOT, shotAlways: true };
     case "read": return { do: "read", what: a.what, selector: a.what === "html" ? a.selector : "", max: a.what === "html" ? 8000 : PAGE_CHARS };
@@ -91,7 +92,7 @@ function toAction(a) {
 let pageText = "";
 async function round(action, opts) {
   const r = await session.run({ shot: SHOT, ...action }, opts);
-  r.notes = session.notes(r); // before the page is worded: it says what changed
+  r.notes = session.notes(r, NAMES); // before the page is worded: it says what changed
   if (r.page != null) pageText = session.view(NAMES);
   else if (r.read == null) pageText = `(could not read the page: ${r.unread || r.error || "no page"})`;
   r.snapshot = pageText;
@@ -221,6 +222,7 @@ function tabList(st, origins) {
 
 // Sign-in pages: the person types their own password.
 function passwordHint() {
+  if (session.savedLogins) return ""; // the page's note says how to sign in
   return session.lines.some((l) => isSecretLine(l.text))
     ? `\nThis page asks for a password or code. Do not type it. Fill in the username or email if the goal gives one, then use "ask" to tell the user to sign in (they click Take over in Tandem, sign in, and hand back).\n`
     : "";
@@ -233,6 +235,7 @@ function describe(a) {
     case "search": return `search "${a.query}"`;
     case "fill": return `fill ${a.selector ? a.selector : "@" + a.ref} "${a.text}"${a.enter ? " + Enter" : ""}`;
     case "press": return `press ${a.key}`;
+    case "sign_in": return "sign in with the saved password";
     case "scroll": return `scroll ${a.direction || "down"}`;
     case "look": return "look (screenshot)";
     case "read": return `read ${a.what || "text"}${a.selector ? " " + a.selector : ""}`;

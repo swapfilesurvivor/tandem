@@ -18,6 +18,7 @@
         <button id="open-storage" class="ghost" title="Site storage: sites that keep storage access">⚙ Storage</button>
         <button id="open-import" class="ghost" title="Import logins from another browser">⇩ Logins</button>
         <button id="open-signin" class="ghost" title="Sites where agents may sign in without asking you">✓ Auto sign-in</button>
+        <button id="open-passwords" class="ghost" title="Your saved passwords, and which agents may sign in with them">⚿ Passwords</button>
       </div>
     </div>
     <button class="section-label fold" data-fold="agent">Agent Spaces <span class="fold-count"></span></button>
@@ -71,6 +72,7 @@
       <button class="icon" data-nav="forward" title="Forward">›</button>
       <button class="icon" data-nav="reload" id="reload" title="Reload (Ctrl+R)">↻</button>
       <form id="urlform"><input id="url" spellcheck="false" autocomplete="off" placeholder="Search or enter address"></form>
+      <button class="icon" id="fill-password" title="Fill in a saved password" hidden>⚿</button>
     </div>
     <div id="banner" hidden>
       <span class="dot"></span>
@@ -129,6 +131,36 @@
       <div class="row">
         <span class="spacer"></span>
         <button type="button" id="signin-close" class="ghost">Done</button>
+      </div>
+    </form>
+  </div>
+  <div id="password-dialog" class="dialog" hidden>
+    <form id="password-form">
+      <h3>Passwords</h3>
+      <p class="hint">Encrypted on this computer; the key is in your system keyring. Click ⚿ next to the address to fill one in.</p>
+      <p id="password-problem" class="problem" hidden></p>
+      <ul id="password-list" class="site-list"></ul>
+      <div class="row">
+        <input id="password-site" placeholder="Site, e.g. example.com" spellcheck="false" autocomplete="off">
+        <input id="password-user" placeholder="Username or email" spellcheck="false" autocomplete="off">
+        <input id="password-new" type="password" placeholder="Password" autocomplete="new-password">
+        <button type="submit">Save</button>
+      </div>
+      <p id="password-msg" class="problem" hidden></p>
+      <div class="sub-label">Agent IDs</div>
+      <p class="hint">The button on each password says who may sign in with it: only you, all agents, or the ones you pick. An agent started outside Tandem needs an ID to be picked. Tandem fills in the password for them, and codes and CAPTCHAs stay with you.</p>
+      <ul id="agent-id-list" class="site-list"></ul>
+      <div class="row">
+        <input id="agent-id-name" placeholder="Name, e.g. Job agent" maxlength="40" spellcheck="false" autocomplete="off">
+        <button type="button" id="agent-id-add">Create ID</button>
+      </div>
+      <div id="never-wrap" hidden>
+        <div class="sub-label">Never asks to save on</div>
+        <ul id="never-list" class="site-list"></ul>
+      </div>
+      <div class="row">
+        <span class="spacer"></span>
+        <button type="button" id="password-close" class="ghost">Done</button>
       </div>
     </form>
   </div>

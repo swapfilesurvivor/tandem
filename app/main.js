@@ -1,5 +1,5 @@
 // Tandem: a Linux browser where you and your AI agents browse side by side.
-import { app, BrowserWindow, WebContentsView, ipcMain, session, webContents, Menu, dialog, shell, Notification } from "electron";
+import { app, BrowserWindow, WebContentsView, ipcMain, session, webContents, Menu, dialog, shell, Notification, clipboard, safeStorage } from "electron";
 import path from "node:path";
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -9,6 +9,7 @@ import { startBridge, askAgent } from "./bridge.js";
 import { listBrowserProfiles, readBrowserCookies, storeCookies, isBrowserRunning } from "./chrome-import.js";
 import { installSkill } from "./skill-install.js";
 import { takeSnap, writeMail } from "./bug-report.js";
+import { CHAT_AGENTS, Passwords, PasswordStore, hashKey, keyringCrypto } from "./passwords.js";
 import { spawn } from "node:child_process";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -51,6 +52,7 @@ const SIDEBAR = 300;
 let topOffset = 88; // reported by the UI
 let win = null; // the user's window
 let state = null;
+let passwords = null; // saved passwords (passwords.js)
 const tabs = new Map(); // webContents.id -> Tab
 // White, but not quite opaque: Chromium stops drawing whatever a fully opaque tab covers,
 // and the agent tabs underneath must keep running at full speed.
@@ -249,6 +251,8 @@ function createTab(space, url, { openedBy = "user", options, activate = true } =
       if (space.ownership === "user" && (ev === "did-navigate" || ev === "did-navigate-in-page")) saveSoon();
     });
   }
+  wc.on("did-navigate", () => passwords.navigated(tab));
+  wc.on("did-navigate-in-page", (_e, _url, mainFrame) => { if (mainFrame) passwords.moved(tab); });
   // A page that is gone no longer waits for its permission prompts.
   wc.on("did-navigate", () => settlePermissions(space.id, (w) => w.wc === wc, false));
   wc.on("destroyed", () => {
@@ -429,6 +433,7 @@ function snapshotForUi() {
     sequences: sequencesForUi(),
     storageAllow: state.storageAllow,
     signInAllow: state.signInAllow,
+    passwords: passwords.view(),
     activeSpaceId: state.activeSpaceId,
     claims: [...control.claims.values()].map((c) => ({ id: c.id, space: c.space.name, who: c.who })),
     profiles: state.listProfiles().profiles,
@@ -449,6 +454,8 @@ function snapshotForUi() {
         agentState: s.agentState,
         permission: wait ? { permission: wait.permission, origin: wait.origin } : null,
         activeTab: s.activeTab ? s.activeTab.wc.id : null,
+        canFill: passwords.canFill(s.activeTab),
+        offer: s.activeTab?.offer ? { id: s.activeTab.offer.id, kind: s.activeTab.offer.kind, site: s.activeTab.offer.site, user: s.activeTab.offer.user } : null,
         tabs: s.tabs.map((t) => ({
           id: t.wc.id,
           title: t.title(),
@@ -577,9 +584,14 @@ function registerIpc() {
     const s = state.spaces.get(id);
     if (s) control.takeOver(s);
   });
-  ipcMain.on("ui:claim", (_e, { id, allow }) => control.answerClaim(id, allow));
-  ipcMain.on("ui:handBack", (_e, id) => {
+  ipcMain.on("ui:claim", async (_e, { id, allow }) => {
+    const claim = [...control.claims.values()].find((c) => c.id === id);
+    if (allow && claim) await passwords.clear(claim.space);
+    control.answerClaim(id, allow);
+  });
+  ipcMain.on("ui:handBack", async (_e, id) => {
     const s = state.spaces.get(id);
+    if (s) await passwords.clear(s);
     if (s && control.handBack(s)) {
       // handing back during a Sequence's "You do this" step means the person is done
       const c = chats.get(s.name);
@@ -634,6 +646,15 @@ function registerIpc() {
   });
   ipcMain.on("ui:storageRemove", (_e, site) => removeStorageSite(site));
   ipcMain.on("ui:signIn", (_e, { site, allow }) => setSignIn(site, allow));
+  ipcMain.on("ui:pwMenu", () => passwords.menu(activeSpace()?.activeTab));
+  ipcMain.on("ui:pwAnswer", (_e, { id, what }) => passwords.answer([...tabs.values()].find((t) => t.offer?.id === id), id, what));
+  ipcMain.handle("ui:pwAdd", (_e, entry) => passwords.add(entry || {}));
+  ipcMain.on("ui:pwShow", (_e, id) => passwords.show(id));
+  ipcMain.on("ui:pwRemove", (_e, id) => passwords.remove(id));
+  ipcMain.on("ui:pwAccess", (_e, id) => passwords.access(id));
+  ipcMain.handle("ui:pwAgentAdd", (_e, name) => passwords.addAgent(name));
+  ipcMain.on("ui:pwAgentRemove", (_e, id) => passwords.removeAgent(id));
+  ipcMain.on("ui:pwAsk", (_e, site) => passwords.forgetNever(site));
 }
 
 // Answer the waiting prompts of a Space that `pick` chooses; the next one is shown then.
@@ -747,6 +768,9 @@ function agentSend(input) {
 // Runs an agent script and streams its JSON events into the chat.
 function startAgent(chat, name, args, { showOnStart = true, stdin = false } = {}) {
   const env = { ...process.env, ELECTRON_RUN_AS_NODE: "1", TANDEM_BROWSER: path.join(here, "..", "cli", "tandem-browser.mjs") };
+  // Its own Agent ID, for saved passwords. A follow-up in a Sequence's Space is always Claude.
+  const qwen = args[0].endsWith("tandem-qwen.mjs") || (args[0].endsWith("tandem-sequence.mjs") && sequences.find((q) => q.id === chat.seqId)?.agent === "qwen");
+  env.TANDEM_AGENT_KEY = CHAT_AGENTS.find((a) => a.id === (qwen ? "chat-qwen" : "chat-claude")).key;
   const proc = spawn(process.execPath, args, { env, stdio: [stdin ? "pipe" : "ignore", "pipe", "pipe"] });
   chat.proc = proc;
   let buf = "";
@@ -975,6 +999,17 @@ const browserApi = {
   requireAgentControl,
   maySee: (space) => control.maySee(space),
   maySignIn: (host) => covers(state.signInAllow, host.toLowerCase()),
+  // Saved passwords, for an agent that came with this key (or none).
+  hashKey,
+  agentName: (hash) => passwords.agentOf(hash)?.name,
+  savedLogins: (url, hash) => passwords.loginsFor(url, hash),
+  async signIn(space, hash, user) {
+    requireAgentControl(space);
+    const tab = space.activeTab;
+    if (!tab || tab.wc.isDestroyed()) throw new EgoError("No page in task space", "EGO_WEB_CONTENTS_UNAVAILABLE");
+    try { return await passwords.signIn(tab, hash, user); }
+    catch (e) { return { refused: e.refused ? e.message : "Tandem could not sign in here." }; }
+  },
   controlChanged: null, // set by the bridge
   // Remember who drives a Space (shown in the sidebar). In-app chats name themselves.
   noteClient(id, client) {
@@ -1167,6 +1202,17 @@ app.whenReady().then(async () => {
   loadSequences();
   setInterval(scheduleTick, 30 * 1000);
   browserApi.state = state;
+  const store = new PasswordStore(path.join(app.getPath("userData"), "passwords.enc"), keyringCrypto(safeStorage));
+  passwords = new Passwords({
+    store,
+    electron: { Menu, dialog, clipboard, ipcMain },
+    win: () => win,
+    tabOf: (id) => tabs.get(id),
+    personOnly: (space) => !control.maySee(space),
+    mayAct: (space) => control.mayAct(space),
+    changed: pushUi,
+  });
+  store.open().then(pushUi); // may wait for the person to unlock the keyring
   registerIpc();
   createWindows();
 

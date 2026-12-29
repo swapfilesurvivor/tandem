@@ -298,11 +298,12 @@ export async function takeSnapshot(wc, options = {}) {
     if (prop(nd, "expanded") !== undefined) line += ` expanded=${prop(nd, "expanded")}`;
     if (prop(nd, "disabled")) line += " disabled";
     const attrs = layout.get(hostKey)?.attrs;
-    if (attrs?.type?.toLowerCase() === "password" || /\bone-time-code\b/.test(attrs?.autocomplete || "")) line += " password";
+    const secret = attrs?.type?.toLowerCase() === "password";
+    if (secret || /\bone-time-code\b/.test(attrs?.autocomplete || "")) line += " password";
     if (/^https:\/\/(accounts\.google|appleid\.apple)\.com\//.test(attrs?.href || "")) line += " sign-in";
     const value = nd.value?.value;
     if (interactive && value != null && String(value) !== "" && String(value) !== name) {
-      line += ` value=${quote(String(value).slice(0, 200))}`;
+      line += ` value=${quote(secret ? "••••••••" : String(value).slice(0, 200))}`; // not how long it is either
     }
 
     if (interactive && visible && bid != null) {

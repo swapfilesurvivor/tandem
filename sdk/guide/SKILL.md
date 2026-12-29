@@ -1,4 +1,4 @@
-[tandem-browser:skill] tandem-browser usage guide v0.1.5
+[tandem-browser:skill] tandem-browser usage guide v0.1.6
 
 # tandem-browser usage guide
 
@@ -413,4 +413,4 @@ Inspect the current page before deciding whether to retry; do not repeat blindly
 - **A `sessionId` in the request is rejected.** Do not pass `sessionId` in params: `page.cdp()` is already bound to its Page, and `task.cdp()` does not accept it either.
 - **`Runtime.consoleAPICalled` never arrives.** A Page session hides page console messages from CDP by default, so sites cannot detect automation. When debugging really needs these events, call `await page.cdp("egoAutomated.disable")` first, then `page.cdp("Runtime.enable")`.
 
-[tandem-browser:skill] end of guide v0.1.5
+[tandem-browser:skill] end of guide v0.1.6

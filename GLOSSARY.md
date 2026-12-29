@@ -52,6 +52,14 @@ _Avoid_: Complete, hand off
 The **Person**'s permission, per site, for **Agents** to press sign-in buttons there and use an account that is already signed in. It never covers passwords, codes or CAPTCHAs.
 _Avoid_: Auto approve, auto login
 
+**Saved password**:
+A username and password the **Person** keeps in Tandem for one site. The **Person** picks who may sign in with it: only they, all **Agents**, or chosen ones. An **Agent** signs in with it but is never shown it.
+_Avoid_: Credential, login (that is an imported cookie)
+
+**Agent ID**:
+The name and secret key the **Person** makes for an **Agent**, so that Tandem knows it is that one.
+_Avoid_: Token, API key
+
 ### Working on a page
 
 **Outcome**:

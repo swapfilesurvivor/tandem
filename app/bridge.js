@@ -241,6 +241,8 @@ class Connection {
     switch (method) {
       case "hello":
         if (args[0]) this.client = { via: ["MCP", "script"].includes(args[0].via) ? args[0].via : "script", name: String(args[0].name || "").slice(0, 40) };
+        this.agent = api.hashKey(args[0]?.key); // its Agent ID, if the person gave it one
+        if (this.client && !this.client.name) this.client.name = api.agentName(this.agent) || "";
         return { pid: process.pid, version: api.version };
       case "getBrowserVersion":
         return { currentVersion: api.version, updateAvailable: false };
@@ -248,6 +250,8 @@ class Connection {
         return state.listProfiles();
       case "maySignIn": // has the person turned on Auto sign-in for this site?
         return api.maySignIn(String(args[0] || ""));
+      case "savedLogins": // the usernames this agent may sign in with on this page
+        return api.savedLogins(String(args[0] || ""), this.agent);
       case "listTaskSpaces":
         return state.listTaskSpaces();
       case "createTaskSpace": {
@@ -284,6 +288,8 @@ class Connection {
           throw new EgoError(String(e?.message || e), "EGO_SNAPSHOT_FAILED");
         }
       }
+      case "signIn": // with a saved password, which the agent never gets
+        return api.signIn(space, this.agent, args[0] ? String(args[0]) : "");
       case "closeTaskSpace":
         return api.closeTaskSpace(space.id);
       case "completeTaskSpace":

@@ -13,7 +13,8 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const cli = path.join(root, "cli", "tandem-browser.mjs");
 const home = fs.mkdtempSync(path.join(os.tmpdir(), "tandem-test-"));
 const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: path.join(home, "c"), XDG_RUNTIME_DIR: path.join(home, "r") };
-for (const k of ["DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "APPIMAGE", "ELECTRON_RUN_AS_NODE", "TANDEM_MCP_SPACE"]) delete env[k];
+for (const k of ["DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "APPIMAGE", "ELECTRON_RUN_AS_NODE", "TANDEM_MCP_SPACE", "TANDEM_AGENT_KEY"]) delete env[k];
+if (process.env.TANDEM_TEST_BUS) env.DBUS_SESSION_BUS_ADDRESS = process.env.TANDEM_TEST_BUS; // a test's own message bus
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function until(what, check, ms = 10000) {
   for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) {

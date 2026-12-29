@@ -154,6 +154,7 @@ so the agent can see where it is.
 | `tandem_scroll` | `direction` (`down` or `up`), `space` | Scrolls by 80% of the window height. |
 | `tandem_back` | `space` | Goes back one page in history. |
 | `tandem_read` | `what` (`text` or `html`), `selector`, `space` | `text` returns visible text, up to 40,000 characters. `html` returns the HTML of `selector` (default `body`) without scripts, styles or SVG, up to 30,000 characters. Returns no snapshot. |
+| `tandem_sign_in` | `user`, `space` | Signs in on this page with a password the person saved, where they let this agent. Tandem fills in the username and password and sends the form; the reply never has the password. `user` is needed only when there is more than one. |
 | `tandem_ask_person` | `what` (required), `space` | Hands the Space to the person for a step only they can do, shows them `what`, and waits up to 45 s for **Hand back**. If they aren't done yet, the reply says so: call it again to keep waiting. |
 | `tandem_screenshot` | `space` | Returns a PNG of the visible page as MCP image content. |
 | `tandem_new_tab` | `url`, `space` | Opens a new tab and makes it the current one. |
@@ -185,7 +186,7 @@ The `initialize` result includes `instructions` that most clients pass to their 
 - Work in your own Space and start with `tandem_open`.
 - Use `tandem_find` and `tandem_more` on long pages.
 - Never type passwords or payment details and never solve a CAPTCHA; hand those to the person with `tandem_ask_person`.
-- Leave signing in to the person, unless the page says Auto sign-in is on.
+- Leave signing in to the person, unless the reply says Auto sign-in is on or that you may use `tandem_sign_in`.
 - Never buy, post, send or delete.
 - Call `tandem_finish` when you're done.
 
@@ -585,6 +586,13 @@ tandem-browser help
 - **Auto sign-in** in the sidebar lists the sites where agents may press those buttons without asking, and use an
   account you are already signed in to. It is empty until you add a site, and an entry covers its subdomains. Agents
   can't change it. Passwords, codes and CAPTCHAs stay with you there too.
+- **Saved passwords** are encrypted with a key in the system keyring. Each one says who may sign in with it: only the
+  person (at first), all agents, or chosen ones. The choice is made in a system menu, which agents can't press.
+- **Agent IDs** tell Tandem which agent is asking. Create one under **⚿ Passwords** and start the agent with
+  `TANDEM_AGENT_KEY` set to its key (in the MCP server's `env`, or in the shell for scripts). Tandem keeps only a hash
+  of the key. Without a valid key, an agent can use only the passwords that are open to all agents.
+- `tandem_sign_in` works on the exact site a password was saved for (`www.` aside). A filled-in password that was not
+  sent is removed before an agent gets the page.
 - Scripts and CDP clients act directly on the page, so these checks don't cover them. Build the same rules into your
   own: pause for the person before signing in and before every final Submit.
 - The built-in agents are told never to buy, post, send or delete, and to hand those steps to you.

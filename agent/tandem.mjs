@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { diff, find, next, parse, show } from "./page-view.mjs";
-import { isProvider } from "./sign-in-guard.mjs";
+import { isProvider, isSecretLine } from "./sign-in-guard.mjs";
 
 const here = path.dirname(fs.realpathSync(fileURLToPath(import.meta.url)));
 const CLI = process.env.TANDEM_BROWSER || path.join(here, "..", "cli", "tandem-browser.mjs");
@@ -69,6 +69,7 @@ console.log("@@STATE " + JSON.stringify(await act({ ego, useTaskSpace, createTas
       if (CHANGES.includes(action.do) && r.ok && at === this.at) r.changes = diff(this.lines, lines);
       Object.assign(this, { lines, at });
     }
+    this.savedLogins = r.savedLogins; // who the person lets it sign in as on this page
     if (r.autoSignIn) this.signingIn = r.host;
     else if (r.host && !isProvider(r.host)) this.signingIn = "";
     return r;
@@ -87,20 +88,21 @@ console.log("@@STATE " + JSON.stringify(await act({ ego, useTaskSpace, createTas
     if (say) parts.push(say);
     if (r.url) parts.push(`Tab ${r.label}: ${r.title || "(no title)"} — ${r.url}`);
     if (r.tabs?.length > 1) parts.push(`Open tabs: ${r.tabs.join(", ")}`);
-    const notes = this.notes(r);
+    const notes = this.notes(r, tools);
     if (notes) parts.push(notes);
     if (r.unread) parts.push(`(could not read the page: ${r.unread})`);
     if (r.page != null) parts.push(this.view({ full, ...tools }));
     return parts.join("\n\n");
   }
 
-  notes(r) {
+  notes(r, { signIn = "tandem_sign_in" } = {}) {
     const bits = [];
     if (r.newTab) bits.push(`This opened a new tab, ${r.newTab}, and you are in it now. You came from ${r.from}.`);
     if (r.closedTabs?.length) bits.push(`Tab ${r.closedTabs.join(", ")} closed.`);
     if (r.note) bits.push(r.note);
     if (r.autoSignIn) bits.push(`Auto sign-in is on for ${r.host}: if you need to sign in here, you may press its sign-in buttons. Never type a password or code.`);
     else if (this.signingIn && isProvider(r.host || "")) bits.push(`You are signing in to ${this.signingIn}: choose the account that is signed in already. If this asks for a password, a code, a CAPTCHA, or for more than name, email and picture, the person has to do it.`);
+    if (r.savedLogins && this.lines.some((l) => isSecretLine(l.text) || /"(sign|log)\s?in"/i.test(l.text))) bits.push(`The person lets you sign in to ${r.host} as ${r.savedLogins.map((u) => u || "(no username)").join(" or ")}: ${signIn} on the page with the sign-in form fills in the saved password for you. You are not shown it.`);
     const c = r.changes;
     if (c) {
       if (c.replaced) bits.push("WHAT CHANGED: most of the page.");

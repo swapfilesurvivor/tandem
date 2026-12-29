@@ -105,6 +105,8 @@ export async function act({ ego, useTaskSpace, createTaskSpace, listTaskSpaces }
   const here = hostOf(out.url);
   out.host = here;
   out.autoSignIn = !!here && (await maySignIn(ego, here));
+  const logins = await ego.__call("savedLogins", [out.url]);
+  if (Array.isArray(logins) && logins.length) out.savedLogins = logins;
   return out;
 }
 
@@ -217,6 +219,16 @@ async function perform({ ego, task, page, action, host, signingIn, out }) {
       await allowed(null);
       await page.keyboard.press(String(action.key || "Enter"));
       return void (await page.waitForTimeout(800));
+    case "sign_in": {
+      await page.snapshot({ scope: "full_page" }); // makes this the tab that Tandem signs in on
+      const r = await ego.__call("signIn", [action.user || ""]);
+      if (r?.refused) throw new Refused(r.refused);
+      if (r?.error) throw new Error(r.error);
+      out.note = r.still
+        ? `Tandem sent the saved password for ${r.user || "this site"}, but the page still asks for one. It may be wrong. Do not try again: ask the person.`
+        : `Tandem filled in the saved password for ${r.user || "this site"} and sent it. Check on the page that you are signed in; a code or a CAPTCHA is the person's step.`;
+      return void (await page.waitForTimeout(700));
+    }
     case "scroll":
       await page.evaluate((d) => scrollBy(0, (d === "up" ? -1 : 1) * innerHeight * 0.8), action.direction || "down");
       return void (await page.waitForTimeout(400));

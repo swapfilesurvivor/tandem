@@ -145,6 +145,8 @@ function renderBanner() {
   const action = $("banner-action");
   $("banner-allow").hidden = $("banner-deny").hidden = $("banner-always").hidden = $("banner-keep").hidden = true;
   $("banner-deny").textContent = "Deny";
+  $("banner-allow").textContent = s?.offer && !s.permission && !S.claims?.[0] ? "Save" : "Allow";
+  $("fill-password").hidden = !s?.canFill;
   action.hidden = false;
   const claim = S.claims?.[0];
   if (claim) { // shown whichever Space you are in
@@ -156,6 +158,18 @@ function renderBanner() {
     $("banner-allow").onclick = () => api.send("ui:claim", { id: claim.id, allow: true });
     $("banner-deny").onclick = () => api.send("ui:claim", { id: claim.id, allow: false });
     action.hidden = true;
+  } else if (s?.offer && !s.permission) {
+    const o = s.offer;
+    b.hidden = false;
+    b.className = "user";
+    $("banner-text").textContent = `${o.kind === "update" ? "Update the saved" : "Save the"} password${o.user ? ` for ${o.user}` : ""} on ${host(o.site)}?`;
+    $("banner-allow").hidden = $("banner-deny").hidden = false;
+    $("banner-deny").textContent = "Not now";
+    $("banner-allow").onclick = () => api.send("ui:pwAnswer", { id: o.id, what: "save" });
+    $("banner-deny").onclick = () => api.send("ui:pwAnswer", { id: o.id, what: "no" });
+    action.hidden = o.kind === "update";
+    action.textContent = "Never here";
+    action.onclick = () => api.send("ui:pwAnswer", { id: o.id, what: "never" });
   } else if (!s || (s.ownership !== "agent" && !s.permission)) {
     b.hidden = true;
   } else if (s.permission) {
@@ -236,6 +250,7 @@ function render(state) {
   renderChat();
   renderStorage();
   renderSignIn();
+  renderPasswords();
   renderSequences();
 }
 
@@ -292,6 +307,60 @@ $("signin-form").onsubmit = (e) => {
   if (site) api.send("ui:signIn", { site, allow: true });
   $("signin-site").value = "";
 };
+
+const passwordRow = (name, sub, buttons) => {
+  const li = el("li");
+  const text = el("span", "", name);
+  if (sub) text.append(el("small", "", sub));
+  li.append(text);
+  for (const [label, title, act] of buttons) {
+    const b = el("button", "ghost", label);
+    b.type = "button";
+    b.title = title;
+    b.onclick = act;
+    li.append(b);
+  }
+  return li;
+};
+function renderPasswords() {
+  const p = S.passwords;
+  $("password-problem").hidden = !p.problem;
+  $("password-problem").textContent = p.problem || "";
+  $("password-list").replaceChildren(...(p.list.length ? p.list.map((e) => passwordRow(host(e.site), e.user || "(no username)", [
+    [e.agents === "all" ? "All agents" : e.agents.length ? e.agents.join(", ") : "Only me", "Who may sign in with it", () => api.send("ui:pwAccess", e.id)],
+    ["Show", "Show it in a window of its own", () => api.send("ui:pwShow", e.id)],
+    ["Delete", "Delete it", () => api.send("ui:pwRemove", e.id)],
+  ])) : [el("li", "empty", "None yet. Tandem asks when you sign in somewhere.")]));
+  $("agent-id-list").replaceChildren(...p.agents.map((a) => passwordRow(a.name, "", [["Delete", "Its key stops working", () => api.send("ui:pwAgentRemove", a.id)]])));
+  $("never-wrap").hidden = !p.never.length;
+  $("never-list").replaceChildren(...p.never.map((site) => passwordRow(host(site), "", [["Ask again", "Ask to save passwords here again", () => api.send("ui:pwAsk", site)]])));
+}
+$("fill-password").onclick = () => api.send("ui:pwMenu");
+$("open-passwords").onclick = () => {
+  $("password-msg").hidden = true;
+  $("password-dialog").hidden = false;
+  api.send("ui:top", window.innerHeight);
+};
+function closePasswords() {
+  $("password-new").value = "";
+  $("password-dialog").hidden = true;
+  renderBanner();
+}
+$("password-close").onclick = closePasswords;
+const passwordSays = (text) => { $("password-msg").hidden = !text; $("password-msg").textContent = text || ""; };
+$("password-form").onsubmit = async (e) => {
+  e.preventDefault();
+  const problem = await api.ask("ui:pwAdd", { site: $("password-site").value, user: $("password-user").value, password: $("password-new").value });
+  passwordSays(problem);
+  if (!problem) for (const id of ["password-site", "password-user", "password-new"]) $(id).value = "";
+};
+const addAgentId = async () => {
+  const name = $("agent-id-name").value;
+  $("agent-id-name").value = "";
+  passwordSays(await api.ask("ui:pwAgentAdd", name));
+};
+$("agent-id-add").onclick = addAgentId;
+$("agent-id-name").onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); addAgentId(); } };
 
 $("open-import").onclick = async () => {
   $("import-result").hidden = true;
@@ -691,6 +760,7 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && !$("dialog").hidden) closeDialog();
   if (e.key === "Escape" && !$("storage-dialog").hidden) closeStorage();
   if (e.key === "Escape" && !$("signin-dialog").hidden) closeSignIn();
+  if (e.key === "Escape" && !$("password-dialog").hidden) closePasswords();
   if (e.key === "Escape" && !$("import-dialog").hidden) closeImport();
   if (e.key === "Escape" && !$("report-dialog").hidden) closeReport();
   if (e.ctrlKey && e.key.toLowerCase() === "t") api.send("ui:newTab");
@@ -698,7 +768,7 @@ document.addEventListener("keydown", (e) => {
 });
 // While a dialog is open the page view stays out of its way; otherwise it sits under the top bar.
 function sendTop() {
-  const dialogOpen = ["dialog", "storage-dialog", "signin-dialog", "import-dialog", "report-dialog", "seq-dialog"].some((id) => !$(id).hidden);
+  const dialogOpen = ["dialog", "storage-dialog", "signin-dialog", "password-dialog", "import-dialog", "report-dialog", "seq-dialog"].some((id) => !$(id).hidden);
   api.send("ui:top", dialogOpen ? window.innerHeight : $("top").getBoundingClientRect().height);
 }
 window.addEventListener("resize", sendTop);

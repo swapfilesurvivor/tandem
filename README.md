@@ -205,6 +205,37 @@ press the sign-in buttons and use an account you are already signed in to. The
 list is empty until you add a site, an entry covers its subdomains, and only you
 can change it. Passwords, codes and CAPTCHAs always stay with you.
 
+## Saved passwords
+
+When you sign in somewhere, Tandem asks whether to save the password. Next time,
+click **⚿** next to the address and pick the username. You can also add, show and
+delete passwords under **⚿ Passwords** in the sidebar.
+
+Sites, usernames and passwords are kept in one encrypted file on your computer.
+Its key is in your system keyring (GNOME Keyring or KWallet). Without a keyring,
+Tandem does not save passwords. They are kept for `https` sites and for apps on
+your own computer.
+
+**Letting agents sign in.** Every password starts as **Only me**. Click that button
+to choose **All agents** or just some of them. Those agents can then sign in on that
+site: Tandem fills in the password and sends the form, and the agent is told how it
+went, not what the password is. Codes and CAPTCHAs still come to you.
+
+Claude and Qwen in Tandem's sidebar are in the list already. For an agent you start
+yourself, create an **Agent ID** in the same window and start the agent with its key:
+
+```json
+{ "mcpServers": { "tandem": { "command": "tandem-browser", "args": ["mcp"],
+  "env": { "TANDEM_AGENT_KEY": "tandem_..." } } } }
+```
+
+What this does not protect against: another program running under your own user
+account can ask the keyring too, as with other browsers. And an agent that runs its
+own scripts on a page (through CDP or `tandem-browser nodejs`) could read what is
+typed there, so only let agents you trust sign in.
+
+## What the sign-in rules cover
+
 These checks cover the MCP tools and the built-in agents. A script or a CDP
 client acts directly on the page.
 

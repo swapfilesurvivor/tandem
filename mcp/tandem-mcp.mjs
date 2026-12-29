@@ -196,6 +196,12 @@ const TOOLS = [
     run: (a, sp) => act(sp, { do: "switch_tab", label: String(a.label) }),
   },
   {
+    name: "tandem_sign_in",
+    description: "Sign in on this page with a password the person saved in Tandem, on the sites where they let you. Open the site's sign-in page first. Tandem fills in the username and password and sends the form; you are never shown the password. Refused where the person did not allow it: then use tandem_ask_person.",
+    inputSchema: { type: "object", properties: { user: { type: "string", description: "Which username, when there is more than one." }, space: SPACE } },
+    run: (a, sp) => act(sp, { do: "sign_in", user: String(a.user || "") }),
+  },
+  {
     name: "tandem_ask_person",
     description: "Hand your Space to the person for a step only they can do (sign in, a CAPTCHA, a code, a payment) and wait until they press Hand back. They see `what` above the page. You see nothing of the Space meanwhile. Returns the page they left you on, or says they are not done yet: then call it again to keep waiting.",
     inputSchema: { type: "object", properties: { what: { type: "string", description: "What you need them to do, in one short sentence." }, space: SPACE }, required: ["what"] },
@@ -257,7 +263,7 @@ async function handle(msg) {
           instructions:
             "Browse the web in the Tandem browser. You get your own Agent Space, separate from the user's tabs; start with tandem_open. " +
             "You get what is on screen, one element per line, where [ref=N] marks elements to click or fill, and after an action what it changed. Use tandem_find to get straight to something on a long page, and tandem_more to read on. " +
-            "Never type passwords or payment details, never solve a CAPTCHA, and never buy, post, send or delete: hand those steps to the user with tandem_ask_person. Signing in is theirs too, unless the page says Auto sign-in is on for the site. Call tandem_finish when done.",
+            "Never type passwords or payment details, never solve a CAPTCHA, and never buy, post, send or delete: hand those steps to the user with tandem_ask_person. Signing in is theirs too, unless the reply says Auto sign-in is on for the site, or that you may use tandem_sign_in there. Call tandem_finish when done.",
         },
       });
     }

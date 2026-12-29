@@ -1,25 +1,23 @@
 #!/usr/bin/env node
 // tandem-qwen: a local Qwen model (through Ollama) works in its own Tandem
-// Agent Space. Each step it reads the page snapshot (a numbered list of
-// buttons, links and fields) and picks one action; tandem-browser does it.
+// Agent Space. Each step it reads the page (a numbered list of buttons, links
+// and fields) and picks one action. Acting, reading and the sign-in rules are
+// in tandem.mjs, shared with the MCP server.
 //
 //   tandem-qwen "find the YC Startup School playlist on YouTube"
 //   tandem-qwen --model qwen2.5-coder --steps 30 "goal"
-import { spawn } from "node:child_process";
 import path from "node:path";
 import fs from "node:fs";
-import { fileURLToPath } from "node:url";
-import { isSignInClick, lineFor, selectorCheck, SIGN_IN_STOP } from "./sign-in-guard.mjs";
+import { PERSON_HAS_CONTROL, Session, runScript } from "./tandem.mjs";
+import { hostOf, isSecretLine, noSignIn } from "./sign-in-guard.mjs";
 
-const here = path.dirname(fs.realpathSync(fileURLToPath(import.meta.url)));
-const CLI = process.env.TANDEM_BROWSER || (fs.existsSync(path.join(here, "..", "cli", "tandem-browser.mjs")) ? path.join(here, "..", "cli", "tandem-browser.mjs") : "tandem-browser");
 // 8k tokens of context keeps the 8B model entirely on an 8 GB GPU; 16k spills onto the
 // CPU and runs several times slower. Page outlines are trimmed to fit.
 const CTX = Number(process.env.TANDEM_QWEN_CTX) || 8192;
 const PAGE_CHARS = CTX >= 16384 ? 12000 : 6500;
 // Ollama keeps a safety margin and leaves part of the model on the CPU; at 8k context the
 // whole model fits an 8 GB GPU, so ask for every layer there (TANDEM_QWEN_GPU_LAYERS=0 to let Ollama decide).
-const GPU_LAYERS = process.env.TANDEM_QWEN_GPU_LAYERS !== undefined ? Number(process.env.TANDEM_QWEN_GPU_LAYERS) : CTX <= 8192 ? 999 : 0;
+let gpuLayers = process.env.TANDEM_QWEN_GPU_LAYERS !== undefined ? Number(process.env.TANDEM_QWEN_GPU_LAYERS) : CTX <= 8192 ? 999 : 0;
 const OLLAMA = process.env.OLLAMA_HOST ? `http://${process.env.OLLAMA_HOST.replace(/^https?:\/\//, "")}` : "http://127.0.0.1:11434";
 
 // ---- arguments -----------------------------------------------------------------
@@ -66,80 +64,38 @@ function say(type, text) {
   }
 }
 
-// ---- tandem-browser rounds -------------------------------------------------------
-let current = "p1"; // the tab the agent is working in
+// ---- the browser -------------------------------------------------------------------
+const session = new Session(space, { max: PAGE_CHARS });
+const NAMES = { more: '{"action":"more"}', search: '{"action":"find"}' };
 
-function round(body, { follow = true } = {}) {
-  const script = `
-const task = await useTaskSpace(${JSON.stringify(space)});
-const out = { ok: true };
-let page;
-try { page = task.page(${JSON.stringify(current)}); await page.url(); }
-catch {
-  // that tab was closed: carry on in another open one, or a new one
-  const open = (await task.tabs()).filter((t) => t.label);
-  page = open.length ? task.page(open[0].label) : await task.newPage();
-  out.note = "Tab ${current} was closed (a sign-in popup closes itself when done); now in " + page.label + ".";
-}
-const labelsOf = async () => { try { return (await task.tabs()).filter((t) => t.label).map((t) => t.label); } catch { return []; } };
-const before = { tabs: await labelsOf(), url: await page.url().catch(() => ""), title: await page.title().catch(() => "") };
-try {
-${body}
-} catch (e) {
-  out.ok = false;
-  out.error = String(e?.message || e).split("\\n").slice(0, 3).join(" ");
-}
-${follow ? `// Follow a tab the action opened (a sign-in page, a popup, target=_blank).
-let after = await labelsOf();
-let fresh = after.filter((l) => !before.tabs.includes(l));
-if (!fresh.length && after.length === before.tabs.length) { await page.waitForTimeout(600).catch(() => {}); after = await labelsOf(); fresh = after.filter((l) => !before.tabs.includes(l)); }
-if (fresh.length) { page = task.page(fresh[fresh.length - 1]); out.newTab = page.label; }
-out.closedTabs = before.tabs.filter((l) => !after.includes(l));` : ""}
-try { await page.waitForLoadState("domcontentloaded", { timeout: 8000 }); } catch {}
-out.label = page.label;
-try {
-  out.url = await page.url();
-  out.title = await page.title();
-  out.snapshot = await page.snapshot({ scope: "full_page" });
-  // Pages built by JavaScript (Workday, many sign-in pages) report "loaded" before
-  // their content exists: wait a little for it instead of reporting a blank page.
-  for (let i = 0; i < 6 && out.snapshot.split(String.fromCharCode(10)).filter((l) => l.includes("[ref=")).length < 3; i++) {
-    await page.waitForTimeout(1000);
-    out.snapshot = await page.snapshot({ scope: "full_page" });
+// Qwen's words for an action -> the shared one (see actions.mjs).
+function toAction(a) {
+  const el = a.selector ? { selector: String(a.selector) } : { ref: Number(a.ref) };
+  switch (a.action) {
+    case "goto": return { do: "goto", url: a.url };
+    case "click": return { do: "click", ...(a.text && a.ref == null && !a.selector ? { text: String(a.text) } : el) };
+    case "fill": return { do: "fill", ...el, value: String(a.text ?? ""), enter: Boolean(a.enter) };
+    case "press": return { do: "press", key: String(a.key || "Enter") };
+    case "scroll": return { do: "scroll", direction: a.direction };
+    case "back": return { do: "back" };
+    case "wait":
+    case "look": return { do: "look", shot: SHOT, shotAlways: true };
+    case "read": return { do: "read", what: a.what, selector: a.what === "html" ? a.selector : "", max: a.what === "html" ? 8000 : PAGE_CHARS };
+    case "new_tab": return { do: "new_tab", url: a.url };
+    case "switch_tab": return { do: "switch_tab", label: String(a.label || "p1") };
+    default: return null;
   }
-} catch (e) {
-  out.snapshot = "(could not read the page: " + String(e?.message || e).split(String.fromCharCode(10))[0] + ")";
-}
-out.urlChanged = out.url !== before.url;
-out.titleChanged = out.title !== before.title;
-// A screenshot when the text is not enough: a new tab, or a page with little text.
-if (out.newTab || (out.snapshot || "").length < 400) {
-  try { await page.screenshot({ path: ${JSON.stringify(SHOT)} }); out.autoShot = true; } catch {}
-}
-try { out.tabs = (await task.tabs()).filter(t => t.label).map(t => t.label + ' "' + (t.title || "").slice(0, 60) + '"'); } catch {}
-console.log("@@STATE " + JSON.stringify(out));
-`;
-  return runCli(script);
 }
 
-function runCli(script) {
-  return new Promise((resolve) => {
-    const isJs = CLI.endsWith(".mjs");
-    const child = spawn(isJs ? process.execPath : CLI, isJs ? [CLI, "nodejs"] : ["nodejs"], { stdio: ["pipe", "pipe", "pipe"] });
-    let stdout = "";
-    let stderr = "";
-    child.stdout.on("data", (d) => (stdout += d));
-    child.stderr.on("data", (d) => (stderr += d));
-    child.on("close", (code) => {
-      const line = stdout.split("\n").find((l) => l.startsWith("@@STATE "));
-      if (line) return resolve(JSON.parse(line.slice(8)));
-      const text = (stderr || stdout).trim();
-      const lines = text.split("\n");
-      const msgLine = lines.find((l) => /^\s*(\w*Error|Uncaught|\[tandem-browser\])/.test(l)) || lines.find((l) => l.trim() && !/^\s+at /.test(l) && !/^file:\/\//.test(l) && !/^\s*\^\s*$/.test(l));
-      resolve({ ok: false, error: (msgLine || `exit ${code}`).trim().slice(0, 600), detail: text.slice(-2000), fatal: code === 3 });
-    });
-    child.stdin.end(script);
-  });
+// One action; the result also holds the page as Qwen gets to see it.
+let pageText = "";
+async function round(action, opts) {
+  const r = await session.run({ shot: SHOT, ...action }, opts);
+  r.notes = session.notes(r); // before the page is worded: it says what changed
+  if (r.page != null) pageText = session.view(NAMES);
+  else if (r.read == null) pageText = `(could not read the page: ${r.unread || r.error || "no page"})`;
+  r.snapshot = pageText;
+  return r;
 }
 
 // ---- recording (off unless TANDEM_RECORD names a folder) ---------------------------
@@ -154,8 +110,8 @@ function record(state, action, result) {
 
 // ---- the model -------------------------------------------------------------------
 const SYSTEM = `You control a web browser to reach the user's goal. Each turn you get the
-current page as an accessibility snapshot of the WHOLE page (not only what is on screen, so
-you rarely need to scroll to find something): one element per line, indented, like
+current page: all of a short page, or the part of a long one that is on screen. One element
+per line, indented, like
   button "Search" [ref=4, ...]
   textbox "Email" value="..." [ref=7]
 Refs are the numbers in [ref=N]. Reply with ONE JSON object and nothing else:
@@ -168,7 +124,10 @@ Actions:
   {"action":"fill","ref":N,"text":"..."}              replace a field's text
   {"action":"fill","ref":N,"text":"...","enter":true} fill then press Enter (to search)
   {"action":"press","key":"Enter"}                    press a key (Enter, Escape, Tab, PageDown)
-  {"action":"scroll","direction":"down"}              see more of the page (down or up)
+  {"action":"find","text":"Careers"}                  find words anywhere on a long page, with the refs to
+                                                      click (the quickest way to a link, button or field)
+  {"action":"more"}                                   show the next part of a long page
+  {"action":"scroll","direction":"down"}              scroll, for pages that load more as you go down
   {"action":"back"}                                   go back one page
   {"action":"read","what":"text"}                     read all visible text of the page at once (best
                                                       way to find facts; no need to scroll)
@@ -190,16 +149,19 @@ Add "step_done": true to your reply when the page shows the current PLAN step is
 your action is then for the next step.
 Rules:
 - Follow the PLAN one step at a time.
-- Refs exist only in the latest snapshot. "read" results have no refs: to click something you found
+- A ref keeps its number while the element exists. "read" results have no refs: to click something you found
   by reading, use {"action":"click","text":"..."} with its visible text.
 - CSS selectors are plain CSS: no :contains() or other made-up pseudo-classes.
 - Prefer search boxes and visible links over guessing URLs, but goto is fine for well-known sites.
 - If the page does not change after an action, try something different.
+- Ignore cookie banners and go on with the goal. Never accept optional cookies.
 - Never type passwords, card numbers or personal data, never buy, post, send or delete:
-  use "ask" instead, so the user does it.
+  use "ask" instead, so the user does it. "Sign in with ..." buttons are the user's too, unless
+  the page says Auto sign-in is on.
 - When the snapshot already shows the answer, use "done" right away with the facts.
-- After typing into a search box, run the search: press Enter or click its Search button.
-- A filter or dropdown button usually opens a list: after clicking it, pick an option from what APPEARED instead of clicking the button again.
+- To type in a box use "fill" straight away; clicking it first does nothing. Then run the search: "enter": true, or its Search button.
+- Numbers and lists on the page before your search are not its results. Finish only when the search was run.
+- A filter or dropdown button usually opens a list: after clicking it, pick an option from what is new instead of clicking the button again.
 - To find a fact on a long page, use read text instead of scrolling again and again.
 - Whenever you learn a fact the goal needs, put it in "note". NOTES are shown to you
   every turn: trust them and do not look the fact up again.
@@ -216,11 +178,19 @@ async function chat(messages) {
       messages,
       stream: false,
       format: "json",
-      options: { temperature: 0.2, num_ctx: CTX, ...(GPU_LAYERS ? { num_gpu: GPU_LAYERS } : {}) },
+      options: { temperature: 0.2, num_ctx: CTX, ...(gpuLayers ? { num_gpu: gpuLayers } : {}) },
       keep_alive: "10m",
     }),
   });
-  if (!res.ok) throw new Error(`Ollama ${res.status}: ${(await res.text()).slice(0, 300)}`);
+  if (!res.ok) {
+    const problem = (await res.text()).slice(0, 300);
+    if (gpuLayers && /out of memory|insufficient memory|unable to allocate/i.test(problem)) {
+      gpuLayers = 0; // other programs use the graphics card too: let Ollama decide what fits
+      say("info", "The graphics card is out of memory, so Qwen runs partly on the processor now. That is slower.");
+      return chat(messages);
+    }
+    throw new Error(`Ollama ${res.status}: ${problem}`);
+  }
   const data = await res.json();
   return data.message?.content || "";
 }
@@ -244,122 +214,16 @@ function tabList(st, origins) {
   if (!(st.tabs?.length > 1)) return "";
   const lines = st.tabs.map((t) => {
     const label = t.split(" ")[0];
-    return `  ${label === current ? "▶" : " "} ${t}${origins[label] ? ` — ${origins[label]}` : ""}`;
+    return `  ${label === session.tab ? "▶" : " "} ${t}${origins[label] ? ` — ${origins[label]}` : ""}`;
   });
   return `TABS IN THIS TASK (▶ = the one you are in; switch_tab to change):\n${lines.join("\n")}\n`;
 }
 
-// What the last action did, beyond the snapshot: new or closed tabs, navigation.
-// role + name of each element line of a snapshot (mapped to how to show it, with its ref),
-// to see what a click opened or closed. Refs can change on a redraw, so they are not compared.
-function elementNames(snapshot) {
-  const out = new Map();
-  for (const line of String(snapshot || "").split("\n")) {
-    const m = /^\s*-?\s*(\w+)\s+"([^"]{1,80})"[^\n]*\[ref=(\d+)/.exec(line);
-    if (m && !out.has(`${m[1]} "${m[2]}"`)) out.set(`${m[1]} "${m[2]}"`, `${m[1]} "${m[2]}" [ref=${m[3]}]`);
-  }
-  return out;
-}
-
-function changeNote(st) {
-  const bits = [];
-  if (st.newTab) bits.push(`your last action opened a NEW TAB (${st.newTab}); you are now working in it, and the page above is that tab`);
-  if (st.closedTabs?.length) bits.push(`tab ${st.closedTabs.join(", ")} closed`);
-  if (st.note) bits.push(st.note);
-  if (st.appeared?.length) bits.push(`these elements APPEARED after your action (a menu, dropdown or dialog may have opened; pick from them next): ${st.appeared.join("; ")}`);
-  if (st.disappeared) bits.push(`${st.disappeared} elements disappeared (clicking the same thing again may just close what opened)`);
-  if (!st.newTab && st.ok && st.urlChanged === false && st.titleChanged === false && !st.appeared?.length) bits.push("the address and title did not change");
-  return bits.length ? `\nWHAT CHANGED: ${bits.join("; ")}.\n` : "";
-}
-
 // Sign-in pages: the person types their own password.
-function passwordHint(st) {
-  return /(textbox|input)[^\n]*(password|passcode|one-time code|verification code)/i.test(st.snapshot || "")
+function passwordHint() {
+  return session.lines.some((l) => isSecretLine(l.text))
     ? `\nThis page asks for a password or code. Do not type it. Fill in the username or email if the goal gives one, then use "ask" to tell the user to sign in (they click Take over in Tandem, sign in, and hand back).\n`
     : "";
-}
-
-function trimSnapshot(s, max = PAGE_CHARS) {
-  if (!s) return "(empty)";
-  return s.length > max ? s.slice(0, max) + "\n... (snapshot cut here; use read text or search the page for the rest)" : s;
-}
-
-// The stable locator the snapshot gives an element ([ref=N, loc=role:link[name="..."]]).
-function locFor(snapshot, ref) {
-  const m = /loc=(.*)\]\s*$/.exec(lineFor(snapshot, ref));
-  return m ? m[1] : null;
-}
-
-// What to try, in order, for a click or fill: the ref, then the element's stable
-// locator (refs go stale on pages that redraw), then its visible text.
-function targetsFor(a, snapshot) {
-  const out = [];
-  if (a.text && a.action === "click") {
-    const t = String(a.text).replace(/"/g, "");
-    out.push(`text="${t}"`, `text=${t}`, `text=${t} >> nth=0`);
-  }
-  if (a.selector) {
-    const sel = String(a.selector).replace(/:contains\((['"]?)(.*?)\1\)/g, ':has-text("$2")');
-    out.push("css=" + sel);
-  }
-  if (a.ref != null && !a.selector) {
-    out.push("@" + Number(a.ref));
-    const loc = locFor(snapshot, a.ref);
-    if (loc) out.push("loc=" + loc, "loc=" + loc + " >> nth=0");
-    const name = /"([^"]{2,80})"/.exec(lineFor(snapshot, a.ref));
-    if (name && a.action === "click") out.push(`text="${name[1]}"`);
-  }
-  return out;
-}
-
-// Try each target until one works; only element-finding errors move on to the next.
-function tryTargets(targets, call) {
-  return `{
-  const targets = ${JSON.stringify(targets)};
-  let lastErr = null;
-  for (const t of targets) {
-    try { ${call}; out.via = t; lastErr = null; break; }
-    catch (e) { lastErr = e; if (!/ref|snapshot|match|element|selector|found|visible|strict|resolve/i.test(String(e?.message))) throw e; }
-  }
-  if (lastErr) throw lastErr;
-}`;
-}
-
-function actionScript(a, snapshot) {
-  switch (a.action) {
-    case "goto": {
-      let url = String(a.url || "").trim();
-      if (!/^[a-z]+:/i.test(url)) url = "https://" + url;
-      return `await page.goto(${JSON.stringify(url)}, { timeout: 30000 });`;
-    }
-    case "click":
-      return (a.selector ? selectorCheck(a.selector) : "") + tryTargets(targetsFor(a, snapshot), "await page.click(t)") + `\nawait page.waitForTimeout(700);`;
-    case "fill":
-      return tryTargets(targetsFor(a, snapshot), `await page.fill(t, ${JSON.stringify(String(a.text ?? ""))})`) +
-        (a.enter ? `\nawait page.keyboard.press("Enter");\nawait page.waitForTimeout(1500);` : "");
-    case "press":
-      return `await page.keyboard.press(${JSON.stringify(String(a.key || "Enter"))});\nawait page.waitForTimeout(800);`;
-    case "scroll":
-      return `await page.evaluate((d) => scrollBy(0, (d === "up" ? -1 : 1) * innerHeight * 0.8), ${JSON.stringify(a.direction || "down")});\nawait page.waitForTimeout(400);`;
-    case "back":
-      return `await page.evaluate(() => history.back());\nawait page.waitForTimeout(1200);`;
-    case "look":
-      return `await page.screenshot({ path: ${JSON.stringify(SHOT)} });`;
-    case "read":
-      if (a.what === "html") {
-        return `out.read = await page.evaluate((sel) => { const el = sel ? document.querySelector(sel) : document.body; return el ? el.outerHTML.replace(/<(script|style|svg)[\\s\\S]*?<\\/\\1>/gi, "").slice(0, 8000) : "(no element matches " + sel + ")"; }, ${JSON.stringify(a.selector || "")});`;
-      }
-      return `out.read = await page.evaluate(() => document.body.innerText.replace(/\\n{3,}/g, "\\n\\n").slice(0, ${PAGE_CHARS}));`;
-    case "new_tab": {
-      let url = String(a.url || "about:blank").trim();
-      if (!/^[a-z]+:/i.test(url)) url = "https://" + url;
-      return `page = await task.newPage();\nawait page.goto(${JSON.stringify(url)});`;
-    }
-    case "switch_tab":
-      return `page = task.page(${JSON.stringify(String(a.label || "p1"))});`;
-    default:
-      return null;
-  }
 }
 
 function describe(a) {
@@ -372,6 +236,8 @@ function describe(a) {
     case "scroll": return `scroll ${a.direction || "down"}`;
     case "look": return "look (screenshot)";
     case "read": return `read ${a.what || "text"}${a.selector ? " " + a.selector : ""}`;
+    case "find": return `find "${a.text}"`;
+    case "more": return "more of the page";
     case "new_tab": return `new tab ${a.url || ""}`;
     case "switch_tab": return `switch to ${a.label}`;
     default: return a.action;
@@ -383,9 +249,10 @@ function describe(a) {
 // search engines answer it), read as text: results, "People also ask", and the
 // AI overview when Google shows one. The agent's working tab is not touched.
 async function research(query) {
-  const r = await runCli(`
-let task;
-try { task = await useTaskSpace(${JSON.stringify(space)}); } catch { task = await createTaskSpace(${JSON.stringify(space)}); }
+  const r = await runScript(`
+const name = ${JSON.stringify(session.space)};
+const there = (await listTaskSpaces()).some((s) => s.name === name);
+const task = there ? await useTaskSpace(name) : await createTaskSpace(name);
 const p = await task.newPage();
 let text = "";
 try {
@@ -454,26 +321,15 @@ async function main() {
   let plan = opt.plan ? await makePlan() : null;
   if (plan) say("plan", plan.steps.map((st, i) => `${i + 1}. ${st.text}`).join("\n"));
   const startUrl = plan?.start || opt.start;
-  const first = opt.cont ? await round("") : await runCli(`
-let task;
-try { task = await useTaskSpace(${JSON.stringify(space)}); } catch { task = await createTaskSpace(${JSON.stringify(space)}); }
-const page = task.page("p1");
-let loadNote = "";
-try { await page.goto(${JSON.stringify(startUrl)}, { timeout: 30000 }); }
-catch (e) { loadNote = "The first page loaded slowly or not fully: " + String(e?.message || e).split(String.fromCharCode(10))[0].slice(0, 160); }
-let snap = await page.snapshot({ scope: "full_page" });
-for (let i = 0; i < 6 && snap.split(String.fromCharCode(10)).filter((l) => l.includes("[ref=")).length < 3; i++) {
-  await page.waitForTimeout(1000);
-  snap = await page.snapshot({ scope: "full_page" });
-}
-console.log("@@STATE " + JSON.stringify({ ok: true, note: loadNote || undefined, url: await page.url(), title: await page.title(), snapshot: snap }));
-`);
-  if (!first.ok) {
+  const first = opt.cont ? await round({ do: "look" }) : await round({ do: "goto", url: startUrl }, { fresh: true });
+  if (first.fatal || !first.url) {
     say("error", first.fatal ? "Tandem is not running. Start it with: tandem-browser open" : `Could not start: ${first.error}`);
     return 1;
   }
 
   const history = [];
+  let sentBack = 0;
+  let nudge = "";
   let pendingImage = null;
   let lastRead = null;
   const notes = [];
@@ -508,10 +364,11 @@ STEPS SO FAR:
 ${recent}
 
 ${state.ok ? "" : `LAST ACTION FAILED: ${state.error}\n\n`}${tabList(state, origins)}CURRENT PAGE: ${state.title} — ${state.url}
-${trimSnapshot(state.snapshot)}
-${lastRead ? `\nRESULT OF YOUR READ:\n${lastRead}\n` : ""}${changeNote(state)}${passwordHint(state)}${repeatHint}${prevTurn}
+${state.snapshot}
+${lastRead ? `\nRESULT OF YOUR READ:\n${lastRead}\n` : ""}${state.notes ? `\n${state.notes}\n` : ""}${passwordHint()}${repeatHint}${prevTurn}${nudge}
 
 Reply with one JSON action.`;
+    nudge = "";
     const t0 = Date.now();
     const msg = { role: "user", content: user };
     if (pendingImage) {
@@ -554,6 +411,16 @@ Reply with one JSON action.`;
       history.push(`replan → new plan`);
       continue;
     }
+    // Small models like to answer with what the page shows before their search was run.
+    const box = session.lines.find((l) => l.ref && /^(textbox|searchbox|combobox)$/.test(l.role) && /search/i.test(l.name));
+    if (a.action === "done" && box && sentBack < 2 && /\bsearch/i.test(goal) && !history.some((h) => /^(fill|search|find) |^goto \S*[?&]/.test(h))) {
+      sentBack++;
+      notes.length = 0; // they are about the page before the search
+      say("info", "It has not searched yet, so it goes on.");
+      history.push("done → REFUSED: the search has not been run");
+      nudge = `\nYou answered too early: the search has not been run, so what the page shows is NOT the result. Your next action must be:\n{"action":"fill","ref":${box.ref},"text":"<the words to search for>","enter":true}\n`;
+      continue;
+    }
     if (a.action === "done" || a.action === "ask") {
       const text = a.answer || a.question || "";
       record(state, a, { ok: true });
@@ -561,7 +428,6 @@ Reply with one JSON action.`;
       await finish();
       return 0;
     }
-    if (isSignInClick(a, state.snapshot)) return signInIsYours();
     // The same action three times in a row is refused: make Qwen try something else.
     const sig = describe(a);
     const lastSigs = history.slice(-3).map((h) => h.split(" → ")[0]);
@@ -571,29 +437,28 @@ Reply with one JSON action.`;
       say("info", `Refused a 4th "${sig}" in a row; asking for a different action.`);
       continue;
     }
-    const body = actionScript(a, state.snapshot);
-    if (!body) {
+    if (a.action === "find" || a.action === "more") {
+      say("action", `${sig}  (${secs}s)`);
+      const text = a.action === "find" ? await session.find(a.text) : await session.more();
+      if (a.action === "find") lastRead = text.slice(0, 2500);
+      else state = { ...state, ok: true, notes: "", snapshot: text };
+      history.push(`${sig} → ${text.startsWith("FAILED") ? text.split("\n")[0] : "shown below"}`);
+      continue;
+    }
+    const action = toAction(a);
+    if (!action) {
       history.push(`unknown action ${JSON.stringify(a.action)}`);
       say("error", `unknown action ${a.action}`);
       continue;
     }
     say("action", `${describe(a)}  (${secs}s)`);
     const before = state.url;
-    const from = current;
-    const oldElems = elementNames(state.snapshot);
+    const from = session.tab;
     const seen = state;
-    state = await round(body, { follow: a.action !== "new_tab" && a.action !== "switch_tab" });
+    state = await round(action);
     record(seen, a, state);
-    if (state.ok && !state.newTab && state.url === before) {
-      const now = elementNames(state.snapshot);
-      const fresh = [...now].filter(([k]) => !oldElems.has(k)).map(([, v]) => v);
-      const gone = [...oldElems.keys()].filter((k) => !now.has(k));
-      if (fresh.length) state.appeared = fresh.slice(0, 15);
-      if (gone.length) state.disappeared = gone.length;
-    }
-    if (state.error?.includes(SIGN_IN_STOP)) return signInIsYours();
+    if (state.refused && state.error === noSignIn(hostOf(before))) return signInIsYours();
     lastRead = state.read || null;
-    if (state.label) current = state.label;
     if (state.newTab) origins[state.newTab] = `opened from ${from} by your action "${describe(a)}"`;
     if (a.action === "new_tab" && state.label && !origins[state.label]) origins[state.label] = "opened by you (new_tab)";
     if (state.fatal) {
@@ -610,11 +475,11 @@ Reply with one JSON action.`;
     const result = state.ok
       ? (a.action === "read" ? "read shown below" : a.action === "look" ? "screenshot attached"
         : state.newTab ? `opened a new tab ${state.newTab} (${state.title}); you are in it now`
-        : state.url !== before ? `now at ${state.title}` : state.titleChanged ? "page changed" : "no visible change")
+        : state.url !== before ? `now at ${state.title}` : /WHAT CHANGED: nothing/.test(state.notes) ? "no visible change" : "page changed")
       : `FAILED: ${state.error}`;
     if (!state.ok) say("error", state.error);
     history.push(`${describe(a)} → ${result}${a.thought ? ` (because: ${String(a.thought).slice(0, 140)})` : ""}`);
-    if (state.error && /hard stop|user control|USER_IN_CONTROL/i.test(state.error)) {
+    if (state.error === PERSON_HAS_CONTROL) {
       say("ask", "You took over the Space, so I stopped. Hand it back and tell me to continue.");
       return 0;
     }
@@ -633,8 +498,8 @@ async function signInIsYours() {
 async function finish() {
   if (!opt.finish) return;
   // Hand the Space to the user with its page, or close it.
-  await runCli(`
-const task = await useTaskSpace(${JSON.stringify(space)});
+  await runScript(`
+const task = await useTaskSpace(${JSON.stringify(session.space)});
 await task.finish({ keep: ${opt.keep ? '["p1"]' : "[]"} });
 console.log("@@STATE {}");
 `);

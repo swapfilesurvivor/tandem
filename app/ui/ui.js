@@ -235,24 +235,26 @@ function render(state) {
   renderBanner();
   renderChat();
   renderStorage();
+  renderSignIn();
   renderSequences();
 }
 
-function renderStorage() {
-  const list = $("storage-list");
+// A list of sites, each with a Remove button.
+function renderSites(list, sites, remove) {
   list.textContent = "";
-  const sites = S.storageAllow || [];
   if (!sites.length) list.append(el("li", "empty", "No sites yet."));
   for (const site of sites) {
     const li = el("li");
     li.append(el("span", "", site));
     const rm = el("button", "ghost", "Remove");
     rm.type = "button";
-    rm.onclick = () => api.send("ui:storageRemove", site);
+    rm.onclick = () => remove(site);
     li.append(rm);
     list.append(li);
   }
 }
+const renderStorage = () => renderSites($("storage-list"), S.storageAllow || [], (site) => api.send("ui:storageRemove", site));
+const renderSignIn = () => renderSites($("signin-list"), S.signInAllow || [], (site) => api.send("ui:signIn", { site, allow: false }));
 $("open-storage").onclick = () => {
   renderStorage();
   $("storage-dialog").hidden = false;
@@ -269,6 +271,26 @@ $("storage-form").onsubmit = (e) => {
   const v = $("storage-site").value.trim();
   if (v) api.send("ui:storageAdd", v);
   $("storage-site").value = "";
+};
+
+$("open-signin").onclick = () => {
+  let here = "";
+  try { here = new URL($("url").value).hostname.replace(/^www\./, ""); } catch {}
+  $("signin-site").value = here && !(S.signInAllow || []).includes(here) ? here : ""; // most often it is about this page
+  $("signin-dialog").hidden = false;
+  api.send("ui:top", window.innerHeight);
+  $("signin-site").select();
+};
+function closeSignIn() {
+  $("signin-dialog").hidden = true;
+  renderBanner();
+}
+$("signin-close").onclick = closeSignIn;
+$("signin-form").onsubmit = (e) => {
+  e.preventDefault();
+  const site = $("signin-site").value.trim();
+  if (site) api.send("ui:signIn", { site, allow: true });
+  $("signin-site").value = "";
 };
 
 $("open-import").onclick = async () => {
@@ -668,6 +690,7 @@ $("space-form").onsubmit = (e) => {
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && !$("dialog").hidden) closeDialog();
   if (e.key === "Escape" && !$("storage-dialog").hidden) closeStorage();
+  if (e.key === "Escape" && !$("signin-dialog").hidden) closeSignIn();
   if (e.key === "Escape" && !$("import-dialog").hidden) closeImport();
   if (e.key === "Escape" && !$("report-dialog").hidden) closeReport();
   if (e.ctrlKey && e.key.toLowerCase() === "t") api.send("ui:newTab");
@@ -675,7 +698,7 @@ document.addEventListener("keydown", (e) => {
 });
 // While a dialog is open the page view stays out of its way; otherwise it sits under the top bar.
 function sendTop() {
-  const dialogOpen = ["dialog", "storage-dialog", "import-dialog", "report-dialog", "seq-dialog"].some((id) => !$(id).hidden);
+  const dialogOpen = ["dialog", "storage-dialog", "signin-dialog", "import-dialog", "report-dialog", "seq-dialog"].some((id) => !$(id).hidden);
   api.send("ui:top", dialogOpen ? window.innerHeight : $("top").getBoundingClientRect().height);
 }
 window.addEventListener("resize", sendTop);

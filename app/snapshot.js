@@ -138,7 +138,7 @@ function layoutIndex(snap, session, map) {
       }
     });
     (n.backendNodeId || []).forEach((bid, i) => {
-      map.set(keyOf(session, bid), { attrs: attrsFor(i), bounds: boundsByNode.get(i) || null, nodeName: strings[n.nodeName?.[i]] });
+      map.set(keyOf(session, bid), { attrs: attrsFor(i), bounds: boundsByNode.get(i) || null, nodeName: strings[n.nodeName?.[i]], parent: n.backendNodeId[n.parentIndex?.[i]] });
     });
   }
   return map;
@@ -148,6 +148,7 @@ export async function takeSnapshot(wc, options = {}) {
   const send = await ensureDebugger(wc);
   const scope = options.scope || "full_page";
   const interactiveOnly = Boolean(options.interactiveOnly);
+  const markOffScreen = Boolean(options.markOffScreen); // see agent/page-view.mjs
   const wantLoc = Boolean(options.includeStableLocator);
   const maxLen = Number(options.maxResultLength) || 0;
 
@@ -201,7 +202,7 @@ export async function takeSnapshot(wc, options = {}) {
       layoutIndex(await send("DOMSnapshot.captureSnapshot", { computedStyles: [] }, s), s, layout);
     } catch {}
   }
-  if (scope === "only_within_viewport") {
+  if (scope === "only_within_viewport" || markOffScreen) {
     const m = await send("Page.getLayoutMetrics");
     const v = m.cssVisualViewport || m.visualViewport;
     viewport = { x: v.pageX, y: v.pageY, w: v.clientWidth, h: v.clientHeight };
@@ -229,6 +230,10 @@ export async function takeSnapshot(wc, options = {}) {
     if (!b) return false;
     return b[0] < viewport.x + viewport.w && b[0] + b[2] > viewport.x && b[1] < viewport.y + viewport.h && b[1] + b[3] > viewport.y && (b[2] > 0 || b[3] > 0);
   };
+
+  // A frame's own positions are relative to the frame, so its lines go by the frame's.
+  const frameOn = new Map([[mainFrameId, true]]);
+  const isOn = (frameId, session, bid) => (frameId === mainFrameId ? inViewport(session, bid) : frameOn.get(frameId) !== false);
 
   const refs = [];
   let nextRef = 1;
@@ -260,6 +265,7 @@ export async function takeSnapshot(wc, options = {}) {
     const isFrameHost = bid != null && frameOwner.has(hostKey);
     if (isFrameHost) {
       const childFrame = frameOwner.get(hostKey);
+      if (markOffScreen) frameOn.set(childFrame, isOn(frameId, tree.session, bid));
       const ct = trees.get(childFrame);
       for (const c of (ct.root.childIds || []).map((id) => ct.nodes.get(id)).filter(Boolean)) {
         children.push(...build(childFrame, c, name));
@@ -271,12 +277,13 @@ export async function takeSnapshot(wc, options = {}) {
     if (role === "root" && frameId !== mainFrameId) return children;
 
     const interactive = INTERACTIVE.has(role) || (prop(nd, "editable") && role !== "root" && role !== "container");
-    const visible = role === "root" || inViewport(tree.session, bid);
+    const on = role === "root" || (markOffScreen ? isOn(frameId, tree.session, bid) : inViewport(tree.session, bid));
+    const visible = on || markOffScreen;
 
     if (role === "text") {
       if (!name || !visible) return [];
       if (parentName && parentName.includes(name)) return []; // repeated by the parent's name
-      return interactiveOnly ? [] : [{ text: `text ${quote(name)}`, children: [] }];
+      return interactiveOnly ? [] : [{ text: `text ${quote(name)}`, on, children: [] }];
     }
 
     if (!visible && children.length === 0) return [];
@@ -290,6 +297,9 @@ export async function takeSnapshot(wc, options = {}) {
     if (checked !== undefined && checked !== "false" && checked !== false) line += ` checked=${checked}`;
     if (prop(nd, "expanded") !== undefined) line += ` expanded=${prop(nd, "expanded")}`;
     if (prop(nd, "disabled")) line += " disabled";
+    const attrs = layout.get(hostKey)?.attrs;
+    if (attrs?.type?.toLowerCase() === "password" || /\bone-time-code\b/.test(attrs?.autocomplete || "")) line += " password";
+    if (/^https:\/\/(accounts\.google|appleid\.apple)\.com\//.test(attrs?.href || "")) line += " sign-in";
     const value = nd.value?.value;
     if (interactive && value != null && String(value) !== "" && String(value) !== name) {
       line += ` value=${quote(String(value).slice(0, 200))}`;
@@ -304,7 +314,7 @@ export async function takeSnapshot(wc, options = {}) {
       refs.push(ref);
       line += ` [ref=${refId}${loc ? `, loc=${loc}` : ""}]`;
     }
-    return [{ text: line, children }];
+    return [{ text: line, on, children }];
   }
 
   let roots;
@@ -312,7 +322,14 @@ export async function takeSnapshot(wc, options = {}) {
     const rootBid = Number(options.root);
     if (!Number.isFinite(rootBid)) throw new EgoError("subtree scope needs a root backendNodeId", "EGO_INVALID_ARGUMENT");
     const matches = [];
-    for (const [fid, t] of trees) for (const nd of t.list) if (nd.backendDOMNodeId === rootBid) matches.push([fid, nd]);
+    const collect = (bid) => { for (const [fid, t] of trees) for (const nd of t.list) if (nd.backendDOMNodeId === bid) matches.push([fid, nd]); };
+    collect(rootBid);
+    // nearest: the icon or text inside a button has no node of its own; take the button.
+    if (options.nearest && !matches.length) {
+      const inside = [...layout].find(([key]) => key.endsWith(`:${rootBid}`));
+      const session = inside?.[0].slice(0, inside[0].lastIndexOf(":"));
+      for (let up = inside?.[1].parent; up != null && !matches.length; up = layout.get(keyOf(session, up))?.parent) collect(up);
+    }
     if (matches.length === 0) throw new EgoError(`No node with backendNodeId ${rootBid}`, "EGO_SNAPSHOT_FAILED");
     if (new Set(matches.map((m) => m[0])).size > 1) throw new EgoError(`backendNodeId ${rootBid} is ambiguous across frames`, "EGO_SNAPSHOT_FAILED");
     roots = build(matches[0][0], matches[0][1]);
@@ -323,7 +340,7 @@ export async function takeSnapshot(wc, options = {}) {
   const lines = [];
   const render = (nodes, depth) => {
     for (const n of nodes) {
-      lines.push("  ".repeat(depth) + n.text);
+      lines.push((n.on || !markOffScreen ? "" : "\u2063") + "  ".repeat(depth) + n.text);
       render(n.children, depth + 1);
     }
   };

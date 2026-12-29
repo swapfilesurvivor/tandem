@@ -59,11 +59,17 @@ claude mcp add tandem -- tandem-browser mcp
 ```
 
 For other clients, add a stdio server with the command `tandem-browser` and the
-argument `mcp`. The tools are `tandem_open`, `tandem_snapshot`, `tandem_click`,
-`tandem_fill`, `tandem_select`, `tandem_upload`, `tandem_press`, `tandem_scroll`,
-`tandem_back`, `tandem_read`, `tandem_screenshot`, `tandem_new_tab`,
-`tandem_switch_tab`, `tandem_ask_person`, `tandem_finish` and `tandem_cdp_url`. Set `TANDEM_MCP_SPACE`
-to choose the Space's name.
+argument `mcp`. The tools are `tandem_open`, `tandem_snapshot`, `tandem_find`,
+`tandem_more`, `tandem_click`, `tandem_fill`, `tandem_select`, `tandem_upload`,
+`tandem_press`, `tandem_scroll`, `tandem_back`, `tandem_read`,
+`tandem_screenshot`, `tandem_new_tab`, `tandem_switch_tab`, `tandem_ask_person`,
+`tandem_finish` and `tandem_cdp_url`. Set `TANDEM_MCP_SPACE` to choose the
+Space's name.
+
+After each action the agent gets what changed and what is on screen, not the
+whole page again, so long pages stay cheap to work with. `tandem_find` searches
+the whole page and `tandem_more` reads on. When a click opens a new tab, the
+agent is moved to it.
 
 Full reference for every interface (MCP, CDP, scripts, the bridge socket, the
 built-in agents and Sequences): [docs/API.md](docs/API.md).
@@ -190,6 +196,18 @@ and unlocks it with the browser's key from your system keyring; nothing leaves
 your computer. Spaces in that profile, Agent Spaces included, can use the
 logins.
 
+## Auto sign-in
+
+Agents never press "Sign in with Google" and similar buttons: they stop and
+hand that step to you. To let them do it on a site you choose, open it, click
+**✓ Auto sign-in** in the sidebar and press **Allow**. On those sites, agents may
+press the sign-in buttons and use an account you are already signed in to. The
+list is empty until you add a site, an entry covers its subdomains, and only you
+can change it. Passwords, codes and CAPTCHAs always stay with you.
+
+These checks cover the MCP tools and the built-in agents. A script or a CDP
+client acts directly on the page.
+
 ## Site storage
 
 Some sites ask for storage access, for example Google when it is embedded in
@@ -216,6 +234,9 @@ Tandem (Electron/Chromium) <── bridge: task spaces, snapshots, filtered CDP
   are refused.
 - `app/snapshot.js`: the accessibility snapshot with numbered refs and stable
   locators.
+- `agent/tandem.mjs` and `agent/actions.mjs`: how an agent acts and what it is
+  told, shared by the MCP server and the built-in Qwen agent. `page-view.mjs`
+  picks what to show of a page, `sign-in-guard.mjs` holds the sign-in rules.
 - `cli/tandem-browser.mjs`: the agent command; `sdk/` is the bundled harness.
 
 ## Safety

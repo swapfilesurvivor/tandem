@@ -246,6 +246,8 @@ class Connection {
         return { currentVersion: api.version, updateAvailable: false };
       case "listProfiles":
         return state.listProfiles();
+      case "maySignIn": // has the person turned on Auto sign-in for this site?
+        return api.maySignIn(String(args[0] || ""));
       case "listTaskSpaces":
         return state.listTaskSpaces();
       case "createTaskSpace": {

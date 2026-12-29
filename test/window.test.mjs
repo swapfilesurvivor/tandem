@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 
 const photos = fs.mkdtempSync(path.join(os.tmpdir(), "tandem-photo-"));
-process.env.TANDEM_TEST_ARGS = `--disable-gpu --ozone-dump-file=${photos}`;
+process.env.TANDEM_TEST_ARGS = `--disable-gpu\n--ozone-dump-file=${photos}`;
 const t = await import("./harness.mjs");
 process.on("exit", () => fs.rmSync(photos, { recursive: true, force: true }));
 

@@ -44,14 +44,6 @@ test("every permission prompt of a page gets an answer", async () => {
   await until("prompts of a left page to go", async () => (await prompt()) === null);
 });
 
-test("a selector click on a sign-in button is stopped, other clicks are not", async () => {
-  const { selectorCheck } = await import("../agent/sign-in-guard.mjs");
-  await mcp.call("tandem_open", { url: `${site}/sign`, space: "sign" });
-  const script = (sel) => `const task = await useTaskSpace("sign"); const page = task.page("p1");\ntry { ${selectorCheck(sel)} console.log("ALLOWED"); } catch (e) { console.log("STOPPED " + e.message); }`;
-  assert.match((await run(["nodejs"], script("#g"))).out, /STOPPED SIGN_IN_STEP/);
-  assert.match((await run(["nodejs"], script("#b"))).out, /ALLOWED/);
-});
-
 test("the sidebar says which agent works in a Space and how it is connected", async () => {
   const agent = async (name) => (await state()).spaces.find((s) => s.name === name)?.agent;
   await mcp.call("tandem_open", { url: `${site}/who`, space: "via-mcp" });

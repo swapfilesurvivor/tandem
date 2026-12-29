@@ -17,6 +17,7 @@
         <button id="new-space" class="ghost" title="New Space">+ Space</button>
         <button id="open-storage" class="ghost" title="Site storage: sites that keep storage access">⚙ Storage</button>
         <button id="open-import" class="ghost" title="Import logins from another browser">⇩ Logins</button>
+        <button id="open-signin" class="ghost" title="Sites where agents may sign in without asking you">✓ Auto sign-in</button>
       </div>
     </div>
     <button class="section-label fold" data-fold="agent">Agent Spaces <span class="fold-count"></span></button>
@@ -104,7 +105,7 @@
     <form id="storage-form">
       <h3>Site storage</h3>
       <p class="hint">These sites get storage access without asking, including when they are embedded in other sites (for example, staying signed in to Google inside another page). An entry covers its subdomains.</p>
-      <ul id="storage-list"></ul>
+      <ul id="storage-list" class="site-list"></ul>
       <div class="row">
         <input id="storage-site" placeholder="e.g. google.com">
         <button type="submit">Add</button>
@@ -112,6 +113,22 @@
       <div class="row">
         <span class="spacer"></span>
         <button type="button" id="storage-close" class="ghost">Done</button>
+      </div>
+    </form>
+  </div>
+  <div id="signin-dialog" class="dialog" hidden>
+    <form id="signin-form">
+      <h3>Auto sign-in</h3>
+      <p class="hint">On these sites, agents may press "Sign in with Google" and similar buttons without asking you, and use an account you are already signed in to. An entry covers its subdomains.</p>
+      <p class="hint">Passwords, codes and CAPTCHAs always stay with you.</p>
+      <ul id="signin-list" class="site-list"></ul>
+      <div class="row">
+        <input id="signin-site" placeholder="e.g. example.com" spellcheck="false">
+        <button type="submit">Allow</button>
+      </div>
+      <div class="row">
+        <span class="spacer"></span>
+        <button type="button" id="signin-close" class="ghost">Done</button>
       </div>
     </form>
   </div>

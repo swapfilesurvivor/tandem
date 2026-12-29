@@ -110,10 +110,11 @@ function siteOf(input) {
   return /^[a-z0-9.-]+\.[a-z0-9-]+$|^localhost$/.test(h) ? h : null;
 }
 
+const covers = (sites, host) => sites.some((site) => host === site || host.endsWith("." + site));
 function storageAllowed(url) {
   let host;
   try { host = new URL(url).hostname.toLowerCase(); } catch { return false; }
-  return state.storageAllow.some((site) => host === site || host.endsWith("." + site));
+  return covers(state.storageAllow, host);
 }
 
 function addStorageSite(input) {
@@ -126,6 +127,17 @@ function addStorageSite(input) {
   for (const id of [...permissionWaits.keys()]) settlePermissions(id, (w) => w.permission === "storage_access" && storageAllowed(w.origin), true);
   pushUi();
   return site;
+}
+
+// ---- Auto sign-in ------------------------------------------------------------------
+// Sites where agents may press "Sign in with Google" and the like without asking.
+// They never type a password or a code, on any site. Only the person changes this list.
+function setSignIn(input, allow) {
+  const site = siteOf(input);
+  if (!site) return;
+  state.signInAllow = [...new Set([...state.signInAllow.filter((s) => s !== site), ...(allow ? [site] : [])])].sort();
+  state.save();
+  pushUi();
 }
 
 function removeStorageSite(site) {
@@ -416,6 +428,7 @@ function snapshotForUi() {
     chat: chatView(),
     sequences: sequencesForUi(),
     storageAllow: state.storageAllow,
+    signInAllow: state.signInAllow,
     activeSpaceId: state.activeSpaceId,
     claims: [...control.claims.values()].map((c) => ({ id: c.id, space: c.space.name, who: c.who })),
     profiles: state.listProfiles().profiles,
@@ -620,6 +633,7 @@ function registerIpc() {
     }
   });
   ipcMain.on("ui:storageRemove", (_e, site) => removeStorageSite(site));
+  ipcMain.on("ui:signIn", (_e, { site, allow }) => setSignIn(site, allow));
 }
 
 // Answer the waiting prompts of a Space that `pick` chooses; the next one is shown then.
@@ -960,6 +974,7 @@ const browserApi = {
   },
   requireAgentControl,
   maySee: (space) => control.maySee(space),
+  maySignIn: (host) => covers(state.signInAllow, host.toLowerCase()),
   controlChanged: null, // set by the bridge
   // Remember who drives a Space (shown in the sidebar). In-app chats name themselves.
   noteClient(id, client) {

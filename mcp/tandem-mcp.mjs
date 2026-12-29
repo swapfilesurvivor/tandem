@@ -6,116 +6,45 @@
 //
 //   claude mcp add tandem -- tandem-browser mcp
 //
-// Every tool call runs one short tandem-browser script, the same way the
-// built-in Qwen agent does.
-import { spawn } from "node:child_process";
+// The tools only word the request and the reply. The work, the sign-in rules and the
+// page reading are in agent/, shared with the built-in Qwen agent.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { PERSON_HAS_CONTROL, Session, runScript } from "../agent/tandem.mjs";
 
 const here = path.dirname(fs.realpathSync(fileURLToPath(import.meta.url)));
-const CLI = process.env.TANDEM_BROWSER || path.join(here, "..", "cli", "tandem-browser.mjs");
 const VERSION = JSON.parse(fs.readFileSync(path.join(here, "..", "package.json"), "utf8")).version;
 const DEFAULT_SPACE = process.env.TANDEM_MCP_SPACE || `mcp-${new Date().toISOString().slice(11, 19).replace(/:/g, "")}`;
-const current = new Map(); // space name -> tab label the client is working in
 let client = ""; // the app that connected (Claude Code, Cursor...), shown in Tandem's sidebar
+const env = () => ({ TANDEM_CLIENT_VIA: "MCP", TANDEM_CLIENT_NAME: client });
 
-// ---- tandem-browser --------------------------------------------------------------
-function runCli(script) {
-  return new Promise((resolve) => {
-    const isJs = CLI.endsWith(".mjs");
-    const env = { ...process.env, ELECTRON_RUN_AS_NODE: "1", TANDEM_CLIENT_VIA: "MCP", TANDEM_CLIENT_NAME: client };
-    const child = spawn(isJs ? process.execPath : CLI, isJs ? [CLI, "nodejs"] : ["nodejs"], { stdio: ["pipe", "pipe", "pipe"], env });
-    let stdout = "";
-    let stderr = "";
-    child.stdout.on("data", (d) => (stdout += d));
-    child.stderr.on("data", (d) => (stderr += d));
-    child.on("close", (code) => {
-      const line = stdout.split("\n").find((l) => l.startsWith("@@STATE "));
-      if (line) {
-        const r = JSON.parse(line.slice(8));
-        return resolve(r.error ? { ...r, error: plainly(r.error) } : r);
-      }
-      const lines = (stderr || stdout).trim().split("\n");
-      const msg = lines.find((l) => /^\s*(\w*Error|Uncaught|\[tandem-browser\])/.test(l)) || lines.find((l) => l.trim() && !/^\s+at /.test(l));
-      resolve({ ok: false, error: plainly((msg || `exit ${code}`).trim().slice(0, 600)), fatal: code === 3 });
-    });
-    child.stdin.end(script);
-  });
+const sessions = new Map(); // the Space name the client uses -> its Session
+function session(name) {
+  if (!sessions.has(name)) sessions.set(name, new Session(name, { env }));
+  return sessions.get(name);
 }
 
-// Space names the client uses -> the Space's real name. They differ once a finished Space's
-// name is taken: its pages are the person's, so a new Space gets a number.
-const names = new Map();
-
-// Runs in every script. The browser library ends a script on some errors, even caught ones,
-// so the scripts look before they act, and runCli words what still comes out.
-const WHY = `
-const why = (e) => String(e?.message || e).split(String.fromCharCode(10)).slice(0, 3).join(" ");
-const stop = (error) => console.log("@@STATE " + JSON.stringify({ ok: false, error }));`;
-
-// In words that tell the agent what to do.
-const plainly = (error) =>
-  /Control of this task space is with the user/.test(error)
-    ? "The person has control of this Space, so you cannot act in it or see its pages. Only they can give it back, by pressing Hand back. To wait for that, call tandem_ask_person; otherwise stop."
-    : error;
-
-// One step in a Space: open it (creating it the first time), pick the tab, run
-// `body` with `task`, `page` and `out` in scope, then report the page.
-// A Space that ended is not quietly made again: only a call that opens a page (`fresh`) starts a new one.
-function step(space, body, { snapshot = true, fresh = false } = {}) {
-  const tab = current.get(space) || "p1";
-  const script = `${WHY}
-let name = ${JSON.stringify(names.get(space) || space)};
-const all = await listTaskSpaces();
-const found = all.find((s) => s.name === name);
-if (!${fresh} && !found && ${names.has(space)}) return stop("This Space is gone: the person closed it, or Tandem was restarted. If they still want this, call tandem_open to start a fresh one.");
-if (!${fresh} && found?.ownership === "user") return stop("This Space is finished and its pages belong to the person now. Call tandem_open to start a fresh one.");
-let task;
-if (found && found.ownership !== "user") task = await useTaskSpace(name);
-else {
-  for (let n = 2; all.some((s) => s.name === name); n++) name = ${JSON.stringify(space)} + "-" + n;
-  task = await createTaskSpace(name);
-}
-const out = { ok: true, space: name };
-let page;
-try { page = task.page(${JSON.stringify(tab)}); await page.url(); }
-catch {
-  try {
-    const open = (await task.tabs()).filter((t) => t.label);
-    page = open.length ? task.page(open[0].label) : await task.newPage();
-  } catch (e) { return stop(why(e)); }
-}
-try {
-${body}
-} catch (e) {
-  out.ok = false;
-  out.error = why(e);
-}
-try { await page.waitForLoadState("domcontentloaded", { timeout: 8000 }); } catch {}
-out.label = page.label;
-try { out.url = await page.url(); out.title = await page.title(); } catch {}
-${snapshot ? `try { out.snapshot = await page.snapshot({ scope: "full_page" }); } catch (e) { out.snapshot = "(could not read the page: " + why(e) + ")"; }` : ""}
-try { out.tabs = (await task.tabs()).filter((t) => t.label).map((t) => t.label + ' "' + (t.title || "").slice(0, 60) + '"'); } catch {}
-console.log("@@STATE " + JSON.stringify(out));
-`;
-  return runCli(script).then((r) => {
-    if (r.space) names.set(space, r.space);
-    if (r.label) current.set(space, r.label);
-    return r;
-  });
+// Run an action and reply with the page. `say` is put above it when the action worked.
+async function act(space, action, { fresh, full, say } = {}) {
+  const s = session(space);
+  const r = await s.run(action, { fresh });
+  let text = s.report(r, { full, say: r.ok ? say : "" });
+  if (r.refused || r.error === PERSON_HAS_CONTROL) text = text.replace(r.error, `${r.error} Use tandem_ask_person for that.`);
+  return text;
 }
 
 // Hand the Space to the person and wait until they hand it back.
 const WAIT_MS = 45000; // many clients give up on a call after a minute
 async function askPerson(space, what) {
-  const name = names.get(space) || space;
-  const r = await runCli(`${WHY}
-const name = ${JSON.stringify(name)};
+  const s = session(space);
+  const r = await runScript(`
+const say = (r) => console.log("@@STATE " + JSON.stringify(r));
+const name = ${JSON.stringify(s.space)};
 const found = (await listTaskSpaces()).find((s) => s.name === name);
-if (!found) return stop("There is no Space to hand over. Open the page first, with tandem_open.");
-if (found.ownership === "user") return stop("This Space is finished and belongs to the person already.");
+if (!found) return say({ ok: false, error: "There is no Space to hand over. Open the page first, with tandem_open." });
+if (found.ownership === "user") return say({ ok: false, error: "This Space is finished and belongs to the person already." });
 await ego.useTaskSpace(found.id);
 const mine = async () => !(await ego.takeOverTaskSpace())?.error; // has the agent got control?
 if (await mine()) {
@@ -124,43 +53,26 @@ if (await mine()) {
   await task.handOff();
 }
 for (const end = Date.now() + ${WAIT_MS}; !(await mine());) {
-  if (!(await listTaskSpaces()).some((s) => s.id === found.id && s.ownership !== "user")) return stop("The person closed this Space.");
-  if (Date.now() > end) return console.log("@@STATE " + JSON.stringify({ ok: true, waiting: true }));
+  if (!(await listTaskSpaces()).some((s) => s.id === found.id && s.ownership !== "user")) return say({ ok: false, error: "The person closed this Space." });
+  if (Date.now() > end) return say({ ok: true, waiting: true });
   await new Promise((r) => setTimeout(r, 400));
 }
 const task = await takeOverTaskSpace(name);
 await ego.setAgentTaskState("");
 let label = null;
 try { label = task.userPage()?.label || null; } catch {}
-console.log("@@STATE " + JSON.stringify({ ok: true, label }));`);
-  if (r.ok === false || r.fatal) return pageText(r);
+say({ ok: true, label });`, env());
+  if (r.ok === false || r.fatal) return s.report(r);
   if (r.waiting) return "The person still has control. Tell them what you need if you have not, then call tandem_ask_person again to keep waiting.";
-  if (r.label) current.set(space, r.label);
-  return pageText(await step(space, ""), "The person handed the Space back.");
+  if (r.label) s.tab = r.label;
+  return act(space, { do: "look" }, { say: "The person handed the Space back." });
 }
 
-function pageText(r, extra = "") {
-  if (r.fatal) return "Tandem is not running. Start it (tandem-browser open) and try again.";
-  const parts = [];
-  if (r.ok === false) parts.push(`FAILED: ${r.error}`);
-  if (extra) parts.push(extra);
-  if (r.url) parts.push(`Tab ${r.label}: ${r.title || "(no title)"} — ${r.url}`);
-  if (r.tabs?.length > 1) parts.push(`Open tabs: ${r.tabs.join(", ")}`);
-  if (r.snapshot) {
-    const s = String(r.snapshot);
-    parts.push(s.length > 20000 ? s.slice(0, 20000) + "\n… (snapshot cut; use tandem_read for the full text)" : s);
-  }
-  return parts.join("\n\n");
+// The element a tool is about: ref or selector, never neither.
+function el(a) {
+  if (a.selector == null && a.ref == null) throw new Error("Give ref (from the page) or selector (CSS).");
+  return a.selector != null ? { selector: String(a.selector) } : { ref: Number(a.ref) };
 }
-
-const target = (a) => (a.selector ? JSON.stringify("css=" + String(a.selector)) : JSON.stringify("@" + Number(a.ref)));
-const url = (u) => {
-  u = String(u || "").trim();
-  return /^[a-z]+:/i.test(u) ? u : "https://" + u;
-};
-const needTarget = (a) => {
-  if (a.selector == null && a.ref == null) throw new Error("Give ref (from the snapshot) or selector (CSS).");
-};
 
 // One call at a time per Space. Calls sent together would otherwise both create the
 // Space, or act on element numbers the other call has just replaced.
@@ -175,39 +87,51 @@ function inOrder(space, run) {
 
 // ---- tools --------------------------------------------------------------------------
 const SPACE = { type: "string", description: `Agent Space to work in. Leave out to use this session's Space ("${DEFAULT_SPACE}").` };
-const REF = { type: "integer", description: "Element number from the snapshot, the N in [ref=N]." };
+const REF = { type: "integer", description: "Element number, the N in [ref=N]. It stays the same while the element exists." };
 const SEL = { type: "string", description: "CSS selector, instead of ref." };
 
 const TOOLS = [
   {
     name: "tandem_open",
-    description: "Open a web page in your own Agent Space in the Tandem browser (created on first use). The user can watch it in Tandem's sidebar. Returns the page as an accessibility snapshot: one element per line with [ref=N] numbers to click or fill.",
+    description: "Open a web page in your own Agent Space in the Tandem browser (created on first use). The user can watch it in Tandem's sidebar. Returns what is on screen: one element per line, with [ref=N] numbers to click or fill. Short pages come whole; for the rest of a long one use tandem_find or tandem_more.",
     inputSchema: { type: "object", properties: { url: { type: "string", description: "Address to open." }, space: SPACE }, required: ["url"] },
-    run: (a, sp) => step(sp, `await page.goto(${JSON.stringify(url(a.url))});`, { fresh: true }).then((r) => pageText(r)),
+    run: (a, sp) => act(sp, { do: "goto", url: a.url }, { fresh: true }),
   },
   {
     name: "tandem_snapshot",
-    description: "Read the current page again as an accessibility snapshot (elements with [ref=N]).",
+    description: "Read the page again: what is on screen now, with [ref=N] numbers. full=true gives the page from the top instead, up to 20,000 characters.",
+    inputSchema: { type: "object", properties: { full: { type: "boolean" }, space: SPACE } },
+    run: (a, sp) => act(sp, { do: "look" }, { full: a.full === true }),
+  },
+  {
+    name: "tandem_find",
+    description: "Find words anywhere on the page, also below what is on screen. Returns the matching lines with their [ref=N], ready to click or fill, and the heading each stands under. The quickest way to a link, button or field on a long page.",
+    inputSchema: { type: "object", properties: { text: { type: "string", description: "A word or phrase to look for." }, space: SPACE }, required: ["text"] },
+    run: (a, sp) => session(sp).find(a.text),
+  },
+  {
+    name: "tandem_more",
+    description: "Get the next part of a long page, after the part you were shown last. The page does not scroll. Call it again for the part after that.",
     inputSchema: { type: "object", properties: { space: SPACE } },
-    run: (a, sp) => step(sp, "").then((r) => pageText(r)),
+    run: (a, sp) => session(sp).more(),
   },
   {
     name: "tandem_click",
-    description: "Click an element by ref (from the latest snapshot) or by CSS selector. Returns the new snapshot.",
+    description: "Click an element by ref or by CSS selector. Returns what changed and what is on screen. If the click opens a new tab, you are moved to it.",
     inputSchema: { type: "object", properties: { ref: REF, selector: SEL, space: SPACE } },
-    run: (a, sp) => (needTarget(a), step(sp, `await page.click(${target(a)});\nawait page.waitForTimeout(700);`).then((r) => pageText(r))),
+    run: (a, sp) => act(sp, { do: "click", ...el(a) }),
   },
   {
     name: "tandem_fill",
-    description: "Replace the text of a field, by ref or CSS selector. Set enter to press Enter afterwards (to search or submit).",
+    description: "Replace the text of a field, by ref or CSS selector. Set enter to press Enter afterwards (to search or submit). Refused for password and code fields: those are the person's.",
     inputSchema: { type: "object", properties: { ref: REF, selector: SEL, text: { type: "string" }, enter: { type: "boolean" }, space: SPACE }, required: ["text"] },
-    run: (a, sp) => (needTarget(a), step(sp, `await page.fill(${target(a)}, ${JSON.stringify(String(a.text ?? ""))});` + (a.enter ? `\nawait page.keyboard.press("Enter");\nawait page.waitForTimeout(1500);` : "")).then((r) => pageText(r))),
+    run: (a, sp) => act(sp, { do: "fill", ...el(a), value: String(a.text ?? ""), enter: Boolean(a.enter) }),
   },
   {
     name: "tandem_select",
     description: "Choose an option in a native <select> dropdown, by its visible label (or value). For custom dropdowns, click them and pick from what appears instead.",
     inputSchema: { type: "object", properties: { ref: REF, selector: SEL, option: { type: "string", description: "Visible label or value of the option." }, space: SPACE }, required: ["option"] },
-    run: (a, sp) => (needTarget(a), step(sp, `try { await page.selectOption(${target(a)}, { label: ${JSON.stringify(String(a.option))} }); }\ncatch { await page.selectOption(${target(a)}, ${JSON.stringify(String(a.option))}); }\nawait page.waitForTimeout(500);`).then((r) => pageText(r))),
+    run: (a, sp) => act(sp, { do: "select", ...el(a), option: String(a.option) }),
   },
   {
     name: "tandem_upload",
@@ -215,54 +139,45 @@ const TOOLS = [
     inputSchema: { type: "object", properties: { path: { type: "string", description: "Absolute path of the file." }, ref: REF, selector: SEL, space: SPACE }, required: ["path"] },
     run: (a, sp) => {
       const file = String(a.path || "");
-      if (!path.isAbsolute(file) || !fs.existsSync(file)) return Promise.resolve(`FAILED: no file at ${file} (give an absolute path)`);
-      const t = a.ref == null && a.selector == null ? JSON.stringify("css=input[type=file]") : target(a);
-      return step(sp, `try { await page.setInputFiles(${t}, [${JSON.stringify(file)}]); }
-catch (e) {
-  const chooser = page.waitForFileChooser({ timeout: 8000 });
-  await page.click(${t});
-  await (await chooser).setFiles(${JSON.stringify(file)});
-}
-await page.waitForTimeout(1500);`).then((r) => pageText(r, r.ok === false ? "" : `Attached ${path.basename(file)}.`));
+      if (!path.isAbsolute(file) || !fs.existsSync(file)) return `FAILED: no file at ${file} (give an absolute path)`;
+      return act(sp, { do: "upload", path: file, ...(a.ref == null && a.selector == null ? {} : el(a)) }, { say: `Attached ${path.basename(file)}.` });
     },
   },
   {
     name: "tandem_press",
     description: "Press a key on the page: Enter, Escape, Tab, PageDown, ArrowDown, or a combination like Control+a.",
     inputSchema: { type: "object", properties: { key: { type: "string" }, space: SPACE }, required: ["key"] },
-    run: (a, sp) => step(sp, `await page.keyboard.press(${JSON.stringify(String(a.key))});\nawait page.waitForTimeout(800);`).then((r) => pageText(r)),
+    run: (a, sp) => act(sp, { do: "press", key: String(a.key) }),
   },
   {
     name: "tandem_scroll",
-    description: "Scroll the page up or down by most of a screen.",
+    description: "Scroll the page up or down by most of a screen. To only read further, tandem_more and tandem_find are quicker; scroll when a page loads more as you go down.",
     inputSchema: { type: "object", properties: { direction: { type: "string", enum: ["down", "up"] }, space: SPACE } },
-    run: (a, sp) => step(sp, `await page.evaluate((d) => scrollBy(0, (d === "up" ? -1 : 1) * innerHeight * 0.8), ${JSON.stringify(a.direction || "down")});\nawait page.waitForTimeout(400);`).then((r) => pageText(r)),
+    run: (a, sp) => act(sp, { do: "scroll", direction: a.direction || "down" }),
   },
   {
     name: "tandem_back",
     description: "Go back one page.",
     inputSchema: { type: "object", properties: { space: SPACE } },
-    run: (a, sp) => step(sp, `await page.evaluate(() => history.back());\nawait page.waitForTimeout(1200);`).then((r) => pageText(r)),
+    run: (a, sp) => act(sp, { do: "back" }),
   },
   {
     name: "tandem_read",
     description: "Read the page's visible text (what=text, the fastest way to find facts on a long page) or the HTML of part of it (what=html with a CSS selector, e.g. to find field names).",
     inputSchema: { type: "object", properties: { what: { type: "string", enum: ["text", "html"] }, selector: { type: "string" }, space: SPACE } },
-    run: (a, sp) => {
-      const body = a.what === "html"
-        ? `out.read = await page.evaluate((sel) => { const el = sel ? document.querySelector(sel) : document.body; return el ? el.outerHTML.replace(/<(script|style|svg)[\\s\\S]*?<\\/\\1>/gi, "").slice(0, 30000) : "(no element matches " + sel + ")"; }, ${JSON.stringify(a.selector || "")});`
-        : `out.read = await page.evaluate((sel) => { const el = sel ? document.querySelector(sel) : document.body; return el ? el.innerText.replace(/\\n{3,}/g, "\\n\\n").slice(0, 40000) : "(no element matches " + sel + ")"; }, ${JSON.stringify(a.selector || "")});`;
-      return step(sp, body, { snapshot: false }).then((r) => (r.ok === false || r.fatal ? pageText(r) : `Tab ${r.label}: ${r.title} — ${r.url}\n\n${r.read}`));
+    run: async (a, sp) => {
+      const r = await session(sp).run({ do: "read", what: a.what, selector: a.selector, max: a.what === "html" ? 30000 : 40000 });
+      return r.ok === false || r.fatal ? session(sp).report(r) : `Tab ${r.label}: ${r.title} — ${r.url}\n\n${r.read}`;
     },
   },
   {
     name: "tandem_screenshot",
-    description: "Take a screenshot of the visible page, for when the text snapshot is not enough (images, charts, layout).",
+    description: "Take a screenshot of the visible page, for when the text is not enough (images, charts, layout).",
     inputSchema: { type: "object", properties: { space: SPACE } },
     run: async (a, sp) => {
       const file = path.join(os.tmpdir(), `tandem-mcp-${process.pid}-${Date.now()}.png`);
-      const r = await step(sp, `await page.screenshot({ path: ${JSON.stringify(file)} });`, { snapshot: false });
-      if (r.ok === false || r.fatal || !fs.existsSync(file)) return pageText(r);
+      const r = await session(sp).run({ do: "screenshot", path: file });
+      if (r.ok === false || r.fatal || !fs.existsSync(file)) return session(sp).report(r);
       const data = fs.readFileSync(file).toString("base64");
       fs.rmSync(file, { force: true });
       return [{ type: "text", text: `Tab ${r.label}: ${r.title} — ${r.url}` }, { type: "image", data, mimeType: "image/png" }];
@@ -272,13 +187,13 @@ await page.waitForTimeout(1500);`).then((r) => pageText(r, r.ok === false ? "" :
     name: "tandem_new_tab",
     description: "Open a new tab in your Space and work in it from now on.",
     inputSchema: { type: "object", properties: { url: { type: "string" }, space: SPACE } },
-    run: (a, sp) => step(sp, `page = await task.newPage();\nawait page.goto(${JSON.stringify(url(a.url || "about:blank"))});`, { fresh: true }).then((r) => pageText(r)),
+    run: (a, sp) => act(sp, { do: "new_tab", url: a.url }, { fresh: true }),
   },
   {
     name: "tandem_switch_tab",
     description: "Work in another open tab of your Space, by its label (p1, p2… as listed under Open tabs).",
     inputSchema: { type: "object", properties: { label: { type: "string" }, space: SPACE }, required: ["label"] },
-    run: (a, sp) => step(sp, `page = task.page(${JSON.stringify(String(a.label))}); await page.url();`).then((r) => pageText(r)),
+    run: (a, sp) => act(sp, { do: "switch_tab", label: String(a.label) }),
   },
   {
     name: "tandem_ask_person",
@@ -291,10 +206,16 @@ await page.waitForTimeout(1500);`).then((r) => pageText(r, r.ok === false ? "" :
     description: "Finish with your Space: hand its pages to the user (keep=true, the default) or close it (keep=false). Call this when the task is done.",
     inputSchema: { type: "object", properties: { keep: { type: "boolean" }, space: SPACE } },
     run: async (a, sp) => {
-      const r = await runCli(`${WHY}\nlet task;\ntry { task = await useTaskSpace(${JSON.stringify(names.get(sp) || sp)}); await task.tabs(); } catch (e) { return stop(why(e)); }\nawait task.finish({ keep: ${a.keep === false ? "[]" : "(await task.tabs()).filter((t) => t.label).map((t) => t.label)"} });\nconsole.log("@@STATE {}");`);
-      if (r.ok === false) return `FAILED: ${r.error}`;
-      current.delete(sp);
-      if (a.keep === false) names.delete(sp);
+      const s = session(sp);
+      const r = await runScript(`const found = (await listTaskSpaces()).find((s) => s.name === ${JSON.stringify(s.space)});
+if (!found || found.ownership === "user") return console.log("@@STATE " + JSON.stringify({ ok: false, error: found ? "This Space is finished already." : "There is no such Space." }));
+const task = await useTaskSpace(found.name);
+const tabs = (await task.tabs()).filter((t) => t.label).map((t) => t.label);
+await task.finish({ keep: ${a.keep === false ? "[]" : "tabs"} });
+console.log("@@STATE {}");`, env());
+      if (r.ok === false || r.fatal) return s.report(r);
+      if (a.keep === false) sessions.delete(sp);
+      else s.ended();
       return a.keep === false ? `Closed Space "${sp}".` : `Handed Space "${sp}" to the user; its pages stay open in Tandem.`;
     },
   },
@@ -303,12 +224,13 @@ await page.waitForTimeout(1500);`).then((r) => pageText(r, r.ok === false ? "" :
     description: "Get a Chrome DevTools Protocol address for your Space, to drive it with Playwright, Puppeteer or browser-use (chromium.connectOverCDP(url)). It only sees this Space's tabs.",
     inputSchema: { type: "object", properties: { space: SPACE } },
     run: async (a, sp) => {
-      const r = await step(sp, "", { snapshot: false });
-      if (r.ok === false || r.fatal) return pageText(r);
+      const s = session(sp);
+      const r = await s.run({ do: "look" });
+      if (r.ok === false || r.fatal) return s.report(r);
       const file = path.join(process.env.XDG_RUNTIME_DIR || os.tmpdir(), `tandem-${process.getuid?.() ?? "user"}`, "cdp.json");
       try {
         const { base } = JSON.parse(fs.readFileSync(file, "utf8"));
-        return `${base}${encodeURIComponent(names.get(sp) || sp)}/\n\nKeep this address private: it gives control of the Space.`;
+        return `${base}${encodeURIComponent(s.space)}/\n\nKeep this address private: it gives control of the Space.`;
       } catch {
         return "This Tandem version has no CDP endpoint. Update and restart Tandem.";
       }
@@ -334,7 +256,8 @@ async function handle(msg) {
           serverInfo: { name: "tandem", version: VERSION },
           instructions:
             "Browse the web in the Tandem browser. You get your own Agent Space, separate from the user's tabs; start with tandem_open. " +
-            "Pages come back as snapshots where [ref=N] marks elements to click or fill. Never type passwords or payment details and never buy, post, send or delete: hand those steps to the user with tandem_ask_person. Call tandem_finish when done.",
+            "You get what is on screen, one element per line, where [ref=N] marks elements to click or fill, and after an action what it changed. Use tandem_find to get straight to something on a long page, and tandem_more to read on. " +
+            "Never type passwords or payment details, never solve a CAPTCHA, and never buy, post, send or delete: hand those steps to the user with tandem_ask_person. Signing in is theirs too, unless the page says Auto sign-in is on for the site. Call tandem_finish when done.",
         },
       });
     }
@@ -352,7 +275,7 @@ async function handle(msg) {
         content = typeof out === "string" ? [{ type: "text", text: out }] : out;
         isError = typeof out === "string" && /^(FAILED|Tandem is not running)/.test(out);
       } catch (e) {
-        content = [{ type: "text", text: String(e?.message || e) }];
+        content = [{ type: "text", text: `FAILED: ${e?.message || e}` }];
         isError = true;
       }
       return send({ id, result: { content, isError } });

@@ -54,8 +54,11 @@ A snapshot looks like this:
   - button "Location" [ref=21]
 ```
 
-Refs are only good until the page changes. After a page redraw, take a new snapshot. To find an element again
-later, use its `loc=`.
+A ref keeps its number for as long as the element exists. When the page draws a new element in its place, that one
+gets a new number, and the old one fails as a stale ref. To find an element again later, use its `loc=`.
+
+After the name, a line can carry marks: `password` for a password or one-time-code field, and `sign-in` for a link to
+Google's or Apple's sign-in page.
 
 ---
 
@@ -114,15 +117,25 @@ The server remembers which tab of each Space you're working in. It follows new t
 
 ### Tools
 
-Every page-changing tool replies with the same text block:
+Every tool that acts on the page replies with the same text block:
 
 ```
 Tab p1: <title> — <url>
 
 Open tabs: p1 "…", p2 "…"        (only when there is more than one)
 
-<full-page snapshot, cut at 20,000 characters>
+WHAT CHANGED:                    (after a click, fill, key press, choice, upload or scroll)
+  new: menuitem "Rename" [ref=31]
+  now: checkbox "Agree" checked=true [ref=12]
+  gone: 2 elements
+
+ON SCREEN AND JUST BELOW (214 more lines are not shown: tandem_more gives the next part, tandem_find searches all of it):
+<the part of the page that is in the window, at most 12,000 characters>
 ```
+
+When little is on screen, the lines right after it are added, up to 3,000 characters. A page of up to 8,000
+characters comes whole, under `THE WHOLE PAGE:`. When a click opens a new tab, the agent is
+moved to it and the reply says so; `tandem_switch_tab` goes back.
 
 When a tool fails, the reply starts with `FAILED: <reason>` and `isError` is `true`. The page state still follows,
 so the agent can see where it is.
@@ -130,9 +143,11 @@ so the agent can see where it is.
 | Tool | Arguments | What it does |
 | --- | --- | --- |
 | `tandem_open` | `url` (required), `space` | Opens a page in the current tab. A URL without a scheme gets `https://`. If the Space was closed or finished, this starts a fresh one. |
-| `tandem_snapshot` | `space` | Reads the current page again. |
-| `tandem_click` | `ref` or `selector`, `space` | Clicks an element, then waits 0.7 s. `selector` is CSS. |
-| `tandem_fill` | `ref` or `selector`, `text` (required), `enter`, `space` | Replaces a field's text. With `enter: true`, it then presses Enter and waits 1.5 s. |
+| `tandem_snapshot` | `full`, `space` | Reads what is on screen again. With `full: true`, the page from the top, up to 20,000 characters. |
+| `tandem_find` | `text` (required), `space` | Finds words anywhere on the page, also off screen. Returns up to 30 matching lines with their refs and the heading each stands under. |
+| `tandem_more` | `space` | Returns the next part of a long page, after the part shown last. The page doesn't scroll. |
+| `tandem_click` | `ref` or `selector`, `space` | Clicks an element and follows the new tab if it opens one. `selector` is CSS. Refused for sign-in buttons, see [Safety model](#11-safety-model). |
+| `tandem_fill` | `ref` or `selector`, `text` (required), `enter`, `space` | Replaces a field's text. With `enter: true`, it then presses Enter. Refused for password and code fields. |
 | `tandem_select` | `ref` or `selector`, `option` (required), `space` | Picks an option in a native `<select>`, by visible label or value. For custom dropdowns, click them and pick from what appears. |
 | `tandem_upload` | `path` (required, absolute), `ref` or `selector`, `space` | Attaches a file to a file field. It also works with a button that opens the file picker. With no target, it uses the page's first `input[type=file]`. |
 | `tandem_press` | `key` (required), `space` | Presses a key: `Enter`, `Escape`, `Tab`, `PageDown`, `ArrowDown`, `Control+a`, … |
@@ -151,7 +166,7 @@ Arguments, as JSON Schema types:
 - `ref`: integer, the `N` in `[ref=N]`
 - `selector`: CSS string
 - `space`: string
-- `enter`, `keep`: boolean
+- `enter`, `keep`, `full`: boolean
 
 Example call and reply on the wire:
 
@@ -160,7 +175,7 @@ Example call and reply on the wire:
 ```
 
 ```json
-{"jsonrpc":"2.0","id":7,"result":{"content":[{"type":"text","text":"Tab p1: Search - City Library — https://…\n\n- main\n  - textbox \"Search\" [ref=8 …"}],"isError":false}}
+{"jsonrpc":"2.0","id":7,"result":{"content":[{"type":"text","text":"Tab p1: Search - City Library — https://…\n\nTHE WHOLE PAGE:\nmain\n  textbox \"Search\" [ref=8 …"}],"isError":false}}
 ```
 
 ### Server instructions
@@ -168,7 +183,9 @@ Example call and reply on the wire:
 The `initialize` result includes `instructions` that most clients pass to their model:
 
 - Work in your own Space and start with `tandem_open`.
-- Never type passwords or payment details; ask the user instead.
+- Use `tandem_find` and `tandem_more` on long pages.
+- Never type passwords or payment details and never solve a CAPTCHA; hand those to the person with `tandem_ask_person`.
+- Leave signing in to the person, unless the page says Auto sign-in is on.
 - Never buy, post, send or delete.
 - Call `tandem_finish` when you're done.
 
@@ -379,13 +396,14 @@ node agent/tandem-qwen.mjs "How many books about space does the city library hav
 | `--context` | | Earlier chat to take into account |
 | `--no-plan` | | Skip the research-and-plan stage. |
 
-Set `TANDEM_RECORD=FOLDER` to keep a private record of each task, one JSON line per step: the page, the action and
-whether it worked. It is off by default, nothing is uploaded, and the files hold the text of the pages visited.
 | `--no-finish` | | Leave the Space with the agent for follow-ups. |
 | `--close` | | Close the Space at the end instead of handing it to you. |
 | `--json` | | Print events as JSON lines. |
 
-Qwen reads the page outline and is given a screenshot when a new tab opens or the outline is nearly empty. It acts
+Set `TANDEM_RECORD=FOLDER` to keep a private record of each task, one JSON line per step: the page, the action and
+whether it worked. It is off by default, nothing is uploaded, and the files hold the text of the pages visited.
+
+Qwen uses the same page reading and sign-in rules as the MCP tools, with smaller pages. It is given a screenshot when a new tab opens or the outline is nearly empty. It acts
 by ref, `loc=` locator or visible text. Speed settings:
 
 - `TANDEM_QWEN_CTX` (default `8192`)
@@ -548,7 +566,7 @@ tandem-browser help
 | `EGO_INVALID_ARGUMENT` | Wrong arguments | See `help()`. |
 | `EGO_CDP_CHANNEL_UNAVAILABLE` | The socket closed. | Reconnect. |
 | `EGO_TASK_HOST_DISCONNECTED` | Tandem quit mid-call. | Restart Tandem. |
-| `Stale ref: @N` | The page changed since the snapshot. | Take a new snapshot. |
+| `Stale ref: @N` | The element is gone, or was drawn anew. | Take a new snapshot. |
 
 ---
 
@@ -561,7 +579,13 @@ tandem-browser help
   error that says you have control.
 - The bridge socket and CDP token are readable only by your user. CDP requests with an `Origin` header are refused,
   so web pages can't connect.
-- The built-in agents never type passwords, one-time codes or payment details. They never press "Sign in with …"
-  buttons, and never buy, post, send or delete. They stop and hand those steps to you. Build the same rule into
-  your own agents: pause for the person before signing in and before every final Submit.
+- The MCP tools and the built-in agents refuse to type in password and one-time-code fields, and to press "Sign in
+  with …" buttons. This is checked in code, whatever the page or the task says. Sites on your own computer
+  (`localhost`) are left out, so you can test your own app.
+- **Auto sign-in** in the sidebar lists the sites where agents may press those buttons without asking, and use an
+  account you are already signed in to. It is empty until you add a site, and an entry covers its subdomains. Agents
+  can't change it. Passwords, codes and CAPTCHAs stay with you there too.
+- Scripts and CDP clients act directly on the page, so these checks don't cover them. Build the same rules into your
+  own: pause for the person before signing in and before every final Submit.
+- The built-in agents are told never to buy, post, send or delete, and to hand those steps to you.
 - **Import logins** copies cookies from another browser on this computer only when you press it yourself.

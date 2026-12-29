@@ -88,17 +88,17 @@ button.icon:disabled { opacity: .35; cursor: default; background: none; }
 #report-picture { display: block; margin: 0 auto; max-width: 100%; max-height: 38vh; border: 1px solid rgba(0,0,0,.15); border-radius: 7px; }
 #import-result { margin: 8px 0; padding: 8px 10px; border-radius: 7px; background: #eef5f1; }
 #import-result.bad { background: #fbeaea; }
-#storage-dialog { position: fixed; inset: 0; background: rgba(35,33,28,.35); display: grid; place-items: center; z-index: 10; }
-#storage-dialog[hidden] { display: none; }
-#storage-dialog form { width: 400px; }
-#storage-list { list-style: none; margin: 8px 0; padding: 0; max-height: 220px; overflow-y: auto; }
-#storage-list li { display: flex; align-items: center; padding: 5px 8px; border-radius: 7px; }
-#storage-list li:hover { background: rgba(0,0,0,.04); }
-#storage-list li span { flex: 1; }
-#storage-list .empty { color: var(--muted); }
-#storage-site { flex: 1; }
-#space-form, #storage-form, #import-form, #report-form { background: #fff; border-radius: 12px; padding: 18px 20px; width: 360px; box-shadow: 0 10px 40px rgba(0,0,0,.2); }
-#space-form h3, #storage-form h3, #import-form h3, #report-form h3 { margin: 0 0 12px; }
+#storage-dialog, #signin-dialog { position: fixed; inset: 0; background: rgba(35,33,28,.35); display: grid; place-items: center; z-index: 10; }
+#storage-dialog[hidden], #signin-dialog[hidden] { display: none; }
+#storage-dialog form, #signin-dialog form { width: 400px; }
+.site-list { list-style: none; margin: 8px 0; padding: 0; max-height: 220px; overflow-y: auto; }
+.site-list li { display: flex; align-items: center; padding: 5px 8px; border-radius: 7px; }
+.site-list li:hover { background: rgba(0,0,0,.04); }
+.site-list li span { flex: 1; }
+.site-list .empty { color: var(--muted); }
+#storage-site, #signin-site { flex: 1; }
+#space-form, #storage-form, #signin-form, #import-form, #report-form { background: #fff; border-radius: 12px; padding: 18px 20px; width: 360px; box-shadow: 0 10px 40px rgba(0,0,0,.2); }
+#space-form h3, #storage-form h3, #signin-form h3, #import-form h3, #report-form h3 { margin: 0 0 12px; }
 #space-form label { display: block; margin: 10px 0; color: var(--muted); }
 #space-form input, #space-form select { display: block; width: 100%; margin-top: 4px; padding: 7px 9px; font: inherit;
   border: 1px solid var(--line); border-radius: 7px; color: var(--ink); background: #fff; user-select: text; }
@@ -127,8 +127,8 @@ button.icon:disabled { opacity: .35; cursor: default; background: none; }
 #chat-send { background: var(--accent); color: #fff; border-color: var(--accent); }
 #chat-send:disabled { opacity: .5; cursor: default; }
 
-#storage-form .row { margin-top: 8px; gap: 8px; }
-#storage-site { border: 1px solid var(--line); border-radius: 8px; padding: 6px 9px; font: inherit; }
+#storage-form .row, #signin-form .row { margin-top: 8px; gap: 8px; }
+#storage-site, #signin-site { border: 1px solid var(--line); border-radius: 8px; padding: 6px 9px; font: inherit; }
 
 #agent-pick { display: inline-flex; border: 1px solid rgba(0,0,0,.15); border-radius: 7px; overflow: hidden; }
 #agent-pick[hidden] { display: none; }
@@ -212,8 +212,8 @@ button.section-label.fold:hover { color: var(--ink); }
 .fold-count { text-transform: none; letter-spacing: 0; }
 .fold-body { flex: none; }
 .fold-body[hidden] { display: none; }
-.tool-row { display: flex; gap: 2px; margin: 2px 0 0; }
-.tool-row button { flex: 1; font-size: 12px; padding: 4px 6px; color: var(--muted); white-space: nowrap; }
+.tool-row { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; margin: 2px 0 0; }
+.tool-row button { font-size: 12px; padding: 4px 6px; color: var(--muted); white-space: nowrap; }
 .tool-row button:hover { color: var(--ink); }
 .spaces.capped { max-height: 150px; overflow-y: auto; }
 #sidebar .section-label { margin-top: 10px; }

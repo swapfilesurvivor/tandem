@@ -48,6 +48,10 @@ _Avoid_: Take over, attach
 The **Agent** ends its work in an **Agent Space**. The pages it keeps become the **Person**'s, and the rest close.
 _Avoid_: Complete, hand off
 
+**Auto sign-in**:
+The **Person**'s permission, per site, for **Agents** to press sign-in buttons there and use an account that is already signed in. It never covers passwords, codes or CAPTCHAs.
+_Avoid_: Auto approve, auto login
+
 ### Working on a page
 
 **Outcome**:

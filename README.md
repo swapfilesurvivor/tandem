@@ -148,9 +148,9 @@ A **Sequence** is a job written as a flowchart of plain-English steps that
 Claude runs from start to finish in its own Agent Space, deciding the clicks
 itself. Make one with **+ New sequence** in the sidebar. Each box is one of:
 
-- **Do**: one step, such as "Open Intel's careers site and search for AI engineer".
+- **Do**: one step, such as "Search for hotels in Lisbon for next weekend".
 - **For each**: repeats a step for every item the last list-making step found,
-  such as "open each listing and note the salary" (up to 20 items).
+  such as "open each hotel and note the price" (up to 20 items).
 - **You do this**: a step for you, such as signing in. The run pauses and
   shows the step as instructions; press Take over, do it, and Hand back to
   continue. Claude never types passwords.

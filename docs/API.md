@@ -47,8 +47,8 @@ A snapshot looks like this:
 
 ```
 - banner
-  - link "Intel Careers" [ref=3, loc=href:/External]
-  - button "Search for Jobs" [ref=6, loc=role:button[name="Search for Jobs"]]
+  - link "City Library" [ref=3, loc=href:/home]
+  - button "Search the catalogue" [ref=6, loc=role:button[name="Search the catalogue"]]
 - main
   - textbox "Search" [ref=8, loc=css:#dhhw7]
   - button "Location" [ref=21]
@@ -98,7 +98,7 @@ from langchain_mcp_adapters.client import MultiServerMCPClient
 
 client = MultiServerMCPClient({
     "tandem": {"command": "tandem-browser", "args": ["mcp"], "transport": "stdio",
-               "env": {"TANDEM_MCP_SPACE": "job-agent"}},
+               "env": {"TANDEM_MCP_SPACE": "my-agent"}},
 })
 tools = await client.get_tools()   # tandem_open, tandem_click, ...
 ```
@@ -155,11 +155,11 @@ Arguments, as JSON Schema types:
 Example call and reply on the wire:
 
 ```json
-{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"tandem_fill","arguments":{"ref":8,"text":"hardware engineer","enter":true}}}
+{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"tandem_fill","arguments":{"ref":8,"text":"space travel","enter":true}}}
 ```
 
 ```json
-{"jsonrpc":"2.0","id":7,"result":{"content":[{"type":"text","text":"Tab p1: Search for Jobs - Intel — https://…\n\n- main\n  - textbox \"Search\" [ref=8 …"}],"isError":false}}
+{"jsonrpc":"2.0","id":7,"result":{"content":[{"type":"text","text":"Tab p1: Search - City Library — https://…\n\n- main\n  - textbox \"Search\" [ref=8 …"}],"isError":false}}
 ```
 
 ### Server instructions
@@ -179,13 +179,13 @@ Tandem serves a Chrome DevTools Protocol endpoint on `127.0.0.1` for each Agent 
 Space's tabs, so Playwright or Puppeteer treats it as an ordinary Chrome with just those tabs.
 
 ```bash
-tandem-browser cdp job-agent
-# http://127.0.0.1:41237/<token>/job-agent/
+tandem-browser cdp my-agent
+# http://127.0.0.1:41237/<token>/my-agent/
 ```
 
 You can also call the MCP tool `tandem_cdp_url`.
 
-The Space has to exist first. Create it with the MCP server, with a script (`createTaskSpace("job-agent")`), or by
+The Space has to exist first. Create it with the MCP server, with a script (`createTaskSpace("my-agent")`), or by
 starting a built-in agent.
 
 | Path (under the address above) | Returns |
@@ -293,7 +293,7 @@ Element actions accept any of these:
 | Text | `text=Apply` (any case, substring), `text="Apply now"` (exact) |
 | CSS | `css=#apply`, or raw CSS |
 | Role | `loc=role:button[name="Apply"]`, `loc=role:link[name*="Engineer"]` |
-| Link address | `loc=href:/job/123` |
+| Link address | `loc=href:/book/123` |
 | XPath | `xpath=//button[1]` |
 | Nth match | `text=Apply >> nth=0` |
 
@@ -323,8 +323,8 @@ your own client.
 Calls:
 
 ```json
-→ {"t":"call","id":1,"method":"createTaskSpace","space":null,"args":["job-agent"]}
-← {"t":"result","id":1,"value":{"id":12,"name":"job-agent", ...}}
+→ {"t":"call","id":1,"method":"createTaskSpace","space":null,"args":["my-agent"]}
+← {"t":"result","id":1,"value":{"id":12,"name":"my-agent", ...}}
 ← {"t":"result","id":2,"value":{"error":"…","error_code":"EGO_…"},"reject":true}
 ```
 
@@ -365,7 +365,7 @@ line.
 ### Qwen (local, Ollama)
 
 ```bash
-node agent/tandem-qwen.mjs "How many open jobs does Intel list?"
+node agent/tandem-qwen.mjs "How many books about space does the city library have?"
 ```
 
 | Option | Default | Meaning |
@@ -411,10 +411,10 @@ It runs `claude -p` with Tandem's MCP server as its only tools. `TANDEM_CLAUDE_B
 ```json
 {"type":"info","text":"Working in Agent Space \"qwen-101500\"."}
 {"type":"thought","text":"The search box is ref 8."}
-{"type":"action","text":"fill @8 \"hardware\"  (3.1s)"}
-{"type":"note","text":"📝 807 jobs found"}
+{"type":"action","text":"fill @8 \"space\"  (3.1s)"}
+{"type":"note","text":"📝 807 books found"}
 {"type":"ask","text":"Signing in is your step…"}
-{"type":"done","text":"Intel lists 807 open jobs."}
+{"type":"done","text":"The library has 807 books about space."}
 {"type":"error","text":"Stale ref: @56; take a new snapshot"}
 ```
 
@@ -430,16 +430,16 @@ sidebar; they're stored in `~/.config/Tandem/sequences.json`.
 ```json
 {
   "id": "k3x9…",
-  "name": "Intel careers",
+  "name": "Weekend trip ideas",
   "agent": "claude",
   "maxItems": 20,
   "schedule": { "mode": "weekdays", "time": "09:00" },
   "steps": [
-    { "id": "open",   "kind": "do",  "text": "Open https://intel.wd1.myworkdayjobs.com/External" },
+    { "id": "open",   "kind": "do",  "text": "Open https://www.example.com/hotels" },
     { "id": "signed", "kind": "if",  "text": "Is someone already signed in?", "yes": "search", "no": "next" },
     { "id": "signin", "kind": "you", "text": "Sign in." },
-    { "id": "search", "kind": "do",  "text": "Search for hardware engineering jobs in the US", "review": true },
-    { "id": "jobs",   "kind": "each","text": "Open each job and note the salary range" }
+    { "id": "search", "kind": "do",  "text": "Search for hotels in Lisbon for next weekend", "review": true },
+    { "id": "hotels",   "kind": "each","text": "Open each hotel and note the price" }
   ]
 }
 ```

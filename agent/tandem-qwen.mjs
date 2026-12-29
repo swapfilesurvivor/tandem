@@ -476,7 +476,7 @@ console.log("@@STATE " + JSON.stringify({ ok: true, note: loadNote || undefined,
       ? "\nYou are switching tabs back and forth. Check NOTES and finish the goal." : "";
     const lastTwo = history.slice(-2);
     const unreachable = lastTwo.length === 2 && lastTwo.every((h) => h.startsWith("goto ") && /FAILED: .*(timed out|ERR_)/.test(h)) && lastTwo[0].split(" → ")[0] === lastTwo[1].split(" → ")[0]
-      ? "\nThat address did not load twice in a row: the site is not reachable right now. Do not try it again. Use search to find another address for what you need (for example the site's careers or sign-in page on another domain), or ask the user."
+      ? "\nThat address did not load twice in a row: the site is not reachable right now. Do not try it again. Use search to find another address for what you need (for example the site's help or sign-in page on another domain), or ask the user."
       : "";
     const reads = history.slice(-2).filter((h) => h.startsWith("read ")).length === 2
       ? '\nYou have read the page twice already. To click something you saw in the text, use {"action":"click","text":"<its exact visible text>"} now.'

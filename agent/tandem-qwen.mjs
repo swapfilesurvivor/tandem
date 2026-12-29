@@ -9,6 +9,7 @@ import { spawn } from "node:child_process";
 import path from "node:path";
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
+import { isSignInClick, lineFor, selectorCheck, SIGN_IN_STOP } from "./sign-in-guard.mjs";
 
 const here = path.dirname(fs.realpathSync(fileURLToPath(import.meta.url)));
 const CLI = process.env.TANDEM_BROWSER || (fs.existsSync(path.join(here, "..", "cli", "tandem-browser.mjs")) ? path.join(here, "..", "cli", "tandem-browser.mjs") : "tandem-browser");
@@ -274,11 +275,8 @@ function trimSnapshot(s, max = PAGE_CHARS) {
 }
 
 // The stable locator the snapshot gives an element ([ref=N, loc=role:link[name="..."]]).
-const SIGN_IN_BUTTON = /\b(sign|log)\s?in with\b|\bcontinue with (google|apple|linkedin|facebook|microsoft|github|email)\b|accounts\.google\.com|appleid\.apple\.com/i;
-
 function locFor(snapshot, ref) {
-  const line = String(snapshot || "").split("\n").find((l) => new RegExp(`\\[ref=${Number(ref)}[,\\]]`).test(l));
-  const m = line && /loc=(.*)\]\s*$/.exec(line);
+  const m = /loc=(.*)\]\s*$/.exec(lineFor(snapshot, ref));
   return m ? m[1] : null;
 }
 
@@ -298,7 +296,7 @@ function targetsFor(a, snapshot) {
     out.push("@" + Number(a.ref));
     const loc = locFor(snapshot, a.ref);
     if (loc) out.push("loc=" + loc, "loc=" + loc + " >> nth=0");
-    const name = /"([^"]{2,80})"/.exec(String(snapshot || "").split("\n").find((l) => new RegExp(`\\[ref=${Number(a.ref)}[,\\]]`).test(l)) || "");
+    const name = /"([^"]{2,80})"/.exec(lineFor(snapshot, a.ref));
     if (name && a.action === "click") out.push(`text="${name[1]}"`);
   }
   return out;
@@ -325,7 +323,7 @@ function actionScript(a, snapshot) {
       return `await page.goto(${JSON.stringify(url)}, { timeout: 30000 });`;
     }
     case "click":
-      return tryTargets(targetsFor(a, snapshot), "await page.click(t)") + `\nawait page.waitForTimeout(700);`;
+      return (a.selector ? selectorCheck(a.selector) : "") + tryTargets(targetsFor(a, snapshot), "await page.click(t)") + `\nawait page.waitForTimeout(700);`;
     case "fill":
       return tryTargets(targetsFor(a, snapshot), `await page.fill(t, ${JSON.stringify(String(a.text ?? ""))})`) +
         (a.enter ? `\nawait page.keyboard.press("Enter");\nawait page.waitForTimeout(1500);` : "");
@@ -552,16 +550,7 @@ Reply with one JSON action.`;
       await finish();
       return 0;
     }
-    // Signing in is always the person's step: never click "Sign in with Google" and the like,
-    // whatever the goal says.
-    if (a.action === "click") {
-      const label = `${a.text || ""} ${a.ref ? locFor(state.snapshot, a.ref) || "" : ""} ${a.css || ""}`;
-      if (SIGN_IN_BUTTON.test(label)) {
-        say("ask", "Signing in is your step: I don't press sign-in buttons. Take over, sign in, hand the Space back and tell me to continue.");
-        await finish();
-        return 0;
-      }
-    }
+    if (isSignInClick(a, state.snapshot)) return signInIsYours();
     // The same action three times in a row is refused: make Qwen try something else.
     const sig = describe(a);
     const lastSigs = history.slice(-3).map((h) => h.split(" → ")[0]);
@@ -589,6 +578,7 @@ Reply with one JSON action.`;
       if (fresh.length) state.appeared = fresh.slice(0, 15);
       if (gone.length) state.disappeared = gone.length;
     }
+    if (state.error?.includes(SIGN_IN_STOP)) return signInIsYours();
     lastRead = state.read || null;
     if (state.label) current = state.label;
     if (state.newTab) origins[state.newTab] = `opened from ${from} by your action "${describe(a)}"`;
@@ -617,6 +607,12 @@ Reply with one JSON action.`;
     }
   }
   say("ask", `I stopped after ${opt.steps} steps without finishing. Tell me how to continue.`);
+  await finish();
+  return 0;
+}
+
+async function signInIsYours() {
+  say("ask", "Signing in is your step: I don't press sign-in buttons. Take over, sign in, hand the Space back and tell me to continue.");
   await finish();
   return 0;
 }

@@ -36,14 +36,19 @@ app.commandLine.appendSwitch("remote-debugging-address", "127.0.0.1");
 const chromeUA = `Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${process.versions.chrome} Safari/537.36`;
 app.userAgentFallback = chromeUA;
 
-if (!app.requestSingleInstanceLock()) app.quit();
+// Tandem is already open: it gets our links (second-instance) and this copy stops here.
+// Going on would replace the open window's bridge socket and cut its agents off.
+if (!app.requestSingleInstanceLock()) {
+  app.exit(0);
+  await new Promise(() => {});
+}
 
 const SIDEBAR = 300;
 let topOffset = 88; // reported by the UI
 let win = null; // the user's window
 let state = null;
 const tabs = new Map(); // webContents.id -> Tab
-const permissionWaits = new Map(); // space.id -> {permission, callback, origin}
+const permissionWaits = new Map(); // space.id -> [{permission, origin, wc, callbacks}], oldest first (the one shown)
 
 const PERMISSION_KEYS = {
   notifications: "notifications",
@@ -90,9 +95,7 @@ function addStorageSite(input) {
   state.storageAllow.sort();
   state.save();
   // answer any storage prompt that the new entry covers
-  for (const [id, wait] of [...permissionWaits]) {
-    if (wait.permission === "storage_access" && storageAllowed(wait.origin)) answerPermission(id, true);
-  }
+  for (const id of [...permissionWaits.keys()]) settlePermissions(id, (w) => w.permission === "storage_access" && storageAllowed(w.origin), true);
   pushUi();
   return site;
 }
@@ -134,7 +137,11 @@ function configureSession(profileId) {
       space.control = "user";
       space.controlReason = key;
     }
-    permissionWaits.set(space.id, { permission: key, origin: details.requestingUrl || wc.getURL(), callback });
+    const origin = details.requestingUrl || wc.getURL();
+    const waits = permissionWaits.get(space.id) || [];
+    const same = waits.find((w) => w.wc === wc && w.permission === key && w.origin === origin);
+    if (same) same.callbacks.push(callback);
+    else permissionWaits.set(space.id, [...waits, { permission: key, origin, wc, callbacks: [callback] }]);
     pushUi();
   });
   // Silent checks (document.hasStorageAccess and friends) follow the same list.
@@ -199,7 +206,12 @@ function createTab(space, url, { openedBy = "user", options, activate = true } =
       if (space.ownership === "user" && (ev === "did-navigate" || ev === "did-navigate-in-page")) saveSoon();
     });
   }
-  wc.on("destroyed", () => removeTab(tab));
+  // A page that is gone no longer waits for its permission prompts.
+  wc.on("did-navigate", () => settlePermissions(space.id, (w) => w.wc === wc, false));
+  wc.on("destroyed", () => {
+    settlePermissions(space.id, (w) => w.wc === wc, false);
+    removeTab(tab);
+  });
   wc.on("before-input-event", (_e, input) => handleShortcut(input));
 
   if (url) wc.loadURL(url).catch(() => {});
@@ -303,7 +315,7 @@ function snapshotForUi() {
     activeSpaceId: state.activeSpaceId,
     profiles: state.listProfiles().profiles,
     spaces: [...state.spaces.values()].map((s) => {
-      const wait = permissionWaits.get(s.id);
+      const wait = permissionWaits.get(s.id)?.[0];
       return {
         id: s.id,
         name: s.name,
@@ -462,10 +474,10 @@ function registerIpc() {
     }
   });
   ipcMain.on("ui:permission", (_e, { id, allow, always }) => {
-    const wait = permissionWaits.get(id);
+    const wait = permissionWaits.get(id)?.[0];
     if (!wait) return;
     if (always && allow && wait.permission === "storage_access") addStorageSite(wait.origin); // also answers it
-    answerPermission(id, allow);
+    settlePermissions(id, (w) => w === wait, allow);
   });
   ipcMain.on("ui:storageAdd", (_e, site) => addStorageSite(site));
   ipcMain.handle("ui:importInfo", () => {
@@ -493,26 +505,27 @@ function registerIpc() {
   ipcMain.on("ui:storageRemove", (_e, site) => removeStorageSite(site));
 }
 
-function answerPermission(id, allow) {
-  const wait = permissionWaits.get(id);
-  if (!wait) return;
-  permissionWaits.delete(id);
-  wait.callback(Boolean(allow));
+// Answer the waiting prompts of a Space that `pick` chooses; the next one is shown then.
+function settlePermissions(id, pick, allow) {
+  const waits = permissionWaits.get(id) || [];
+  const settled = waits.filter(pick);
+  if (!settled.length) return;
+  const left = waits.filter((w) => !settled.includes(w));
+  if (left.length) permissionWaits.set(id, left);
+  else permissionWaits.delete(id);
+  for (const w of settled) for (const callback of w.callbacks) callback(Boolean(allow));
+  // An agent that a prompt paused goes on once no prompt is left.
   const s = state.spaces.get(id);
-  if (s && s.ownership === "agent" && s.controlReason === wait.permission) {
-    s.control = "agent";
-    s.controlReason = null;
+  if (s && s.ownership === "agent" && settled.some((w) => w.permission === s.controlReason)) {
+    s.control = left.length ? "user" : "agent";
+    s.controlReason = left[0]?.permission ?? null;
   }
   pushUi();
 }
 
 function closeSpace(space) {
   if (!space) return;
-  const wait = permissionWaits.get(space.id);
-  if (wait) {
-    permissionWaits.delete(space.id);
-    wait.callback(false);
-  }
+  settlePermissions(space.id, () => true, false);
   for (const tab of [...space.tabs]) closeTab(tab);
   state.spaces.delete(space.id);
   if (state.activeSpaceId === space.id) {

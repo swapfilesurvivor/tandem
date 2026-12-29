@@ -10,6 +10,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { launchCommand } from "./launch.mjs";
 
 const root = path.resolve(path.dirname(fs.realpathSync(fileURLToPath(import.meta.url))), "..");
 const SDK = process.env.TANDEM_SDK_PATH || path.join(root, "sdk", "index.js");
@@ -56,19 +57,17 @@ async function waitForBrowser(ms) {
 }
 
 function launchBrowser() {
-  const appimage = process.env.APPIMAGE;
-  let cmd, args;
-  if (appimage) {
-    cmd = appimage;
-    args = [];
-  } else {
-    cmd = path.join(root, "node_modules", ".bin", "electron");
-    args = [root];
+  const launch = launchCommand(root);
+  if (!launch) {
+    process.stderr.write("[tandem-browser] Could not find the Tandem program. Open Tandem from your applications menu, or run `npm install` in its source folder.\n");
+    return false;
   }
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
-  const child = spawn(cmd, args, { detached: true, stdio: "ignore", env });
+  const child = spawn(launch.cmd, launch.args, { detached: true, stdio: "ignore", env });
+  child.on("error", (e) => process.stderr.write(`[tandem-browser] Could not start Tandem: ${e.message}\n`));
   child.unref();
+  return true;
 }
 
 function invalid(message) {
@@ -267,7 +266,7 @@ async function main() {
       process.stdout.write("Tandem is already running\n");
       return 0;
     }
-    launchBrowser();
+    if (!launchBrowser()) return 1;
     const up = await waitForBrowser(20000);
     process.stdout.write(up ? "Tandem is running\n" : "Tandem did not start within 20 s\n");
     return up ? 0 : 1;

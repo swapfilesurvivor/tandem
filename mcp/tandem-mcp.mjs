@@ -103,6 +103,17 @@ const needTarget = (a) => {
   if (a.selector == null && a.ref == null) throw new Error("Give ref (from the snapshot) or selector (CSS).");
 };
 
+// One call at a time per Space. Calls sent together would otherwise both create the
+// Space, or act on element numbers the other call has just replaced.
+const queues = new Map(); // space name -> the last call's promise
+function inOrder(space, run) {
+  const mine = (queues.get(space) || Promise.resolve()).then(run);
+  const settled = mine.catch(() => {});
+  queues.set(space, settled);
+  settled.then(() => { if (queues.get(space) === settled) queues.delete(space); });
+  return mine;
+}
+
 // ---- tools --------------------------------------------------------------------------
 const SPACE = { type: "string", description: `Agent Space to work in. Leave out to use this session's Space ("${DEFAULT_SPACE}").` };
 const REF = { type: "integer", description: "Element number from the snapshot, the N in [ref=N]." };
@@ -270,7 +281,8 @@ async function handle(msg) {
       let content;
       let isError = false;
       try {
-        const out = await tool.run(a, a.space || DEFAULT_SPACE);
+        const sp = String(a.space || DEFAULT_SPACE);
+        const out = await inOrder(sp, () => tool.run(a, sp));
         content = typeof out === "string" ? [{ type: "text", text: out }] : out;
         isError = typeof out === "string" && /^(FAILED|Tandem is not running)/.test(out);
       } catch (e) {

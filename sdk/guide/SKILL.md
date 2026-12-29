@@ -1,4 +1,4 @@
-[tandem-browser:skill] tandem-browser usage guide v0.1.3
+[tandem-browser:skill] tandem-browser usage guide v0.1.4
 
 # tandem-browser usage guide
 
@@ -125,7 +125,7 @@ const task = !entry
   : entry.ownership === "user"
     ? await claimTaskSpace(NAME) // you finished it and kept Pages
     : entry.ownership === "agentDelegatedToUser"
-      ? await takeOverTaskSpace(NAME) // the user has control
+      ? await takeOverTaskSpace(NAME) // works once the user has pressed Hand back
       : await useTaskSpace(NAME); // still under your control
 console.log(await task.tabs());
 ```
@@ -206,7 +206,7 @@ Set site permissions in advance as in "Browser permission requests"; the user ha
 
 For a login without credentials from the user, a CAPTCHA, human verification, two-factor authentication, or another manual step, call `await task.handOff()`, end the round, and tell the user what to do.
 
-After the user confirms it is done, resume the same space:
+Only the user can return control, by pressing **Hand back** in Tandem; until then every call fails and you see nothing of the pages. After they pressed it, resume the same space:
 
 ```js
 const task = await takeOverTaskSpace("trip");
@@ -385,7 +385,7 @@ await page.cdp("Browser.setPermission", {
 ### Space names and resuming
 
 - **The name is already in use.** When `createTaskSpace(name)` fails with `EGO_TASK_SPACE_NAME_IN_USE`: if you finished that space earlier for the current goal and kept Pages in it, claim it as in "When the user sends a new message"; otherwise follow the error.
-- **You need to enter another space that belongs to the user or whose task has ended.** Claim it only when the user explicitly asks. Find it with `listTaskSpaces()`, then claim it by name. If the user's space has no name or shares one with another space, use the entry's `id` field instead.
+- **You need to enter another space that belongs to the user or whose task has ended.** Claim it only when the user explicitly asks. Tandem then asks them to allow it, every time, and waits up to 2 minutes for the answer. Find it with `listTaskSpaces()`, then claim it by name. If the user's space has no name or shares one with another space, use the entry's `id` field instead.
 
 ```js
 const spaces = await listTaskSpaces();
@@ -413,4 +413,4 @@ Inspect the current page before deciding whether to retry; do not repeat blindly
 - **A `sessionId` in the request is rejected.** Do not pass `sessionId` in params: `page.cdp()` is already bound to its Page, and `task.cdp()` does not accept it either.
 - **`Runtime.consoleAPICalled` never arrives.** A Page session hides page console messages from CDP by default, so sites cannot detect automation. When debugging really needs these events, call `await page.cdp("egoAutomated.disable")` first, then `page.cdp("Runtime.enable")`.
 
-[tandem-browser:skill] end of guide v0.1.3
+[tandem-browser:skill] end of guide v0.1.4

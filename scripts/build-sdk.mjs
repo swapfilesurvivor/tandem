@@ -42,6 +42,17 @@ if (!bundle.includes(readFrames) || !bundle.includes(eachFrame)) throw new Error
 bundle = bundle
   .replace(readFrames, () => readFrames.replace("(session) =>", "(session, limit) =>").replace("{}, session)", "{}, session, limit)"))
   .replace(eachFrame, () => eachFrame.replace(".map(readTree)", ".filter((session) => !(this.quietFrames?.get(session) > Date.now()))\n            .map((session) => readTree(session, 2000).catch(() => { (this.quietFrames ||= new Map()).set(session, Date.now() + 10000); return null; }))").replace("visit(frame)", "if (frame)\n                visit(frame)"));
+// Patch 4: in Tandem only the person's Hand back returns control, and a claim asks them.
+const swap = (text, pairs, where) => pairs.reduce((t, [from, to]) => {
+  if (!t.includes(from)) throw new Error(`build-sdk: ${where} changed; update the patch: ${from}`);
+  return t.replaceAll(from, () => to);
+}, text);
+bundle = swap(bundle, [
+  ["Wait until the user explicitly asks you to continue, then take control back and resume:", "Only the user can return control, by pressing Hand back in Tandem. Wait for that, then resume:"],
+  ["You now control this task space. Reply 'continue' when ready and I will resume.", "You now control this Space. Press Hand back in Tandem when you are done, then tell me to continue."],
+  ["Wait until the user explicitly asks you to continue in this space, then claim it and resume:", "Wait until the user explicitly asks you to continue in this space, then claim it (Tandem asks them to allow it) and resume:"],
+  ["Resume only after the user confirms, using takeOverTaskSpace(name).", "Resume only after the user has answered it, using takeOverTaskSpace(name)."],
+], "the control guidance");
 fs.writeFileSync(path.join(sdk, "index.js"), bundle);
 fs.copyFileSync(path.join(ego, "LICENSE"), path.join(sdk, "LICENSE-ego-browser"));
 
@@ -66,6 +77,11 @@ guide = guide.replace(
   /(\n# tandem-browser usage guide\n)/,
   `$1\n> Tandem runs ego-lite's open-source agent harness (ego-browser ${egoVersion}, commit ${commit}, MIT, CitroLabs) against its own Linux browser.\n`,
 );
+guide = swap(guide, [
+  ["      ? await takeOverTaskSpace(NAME) // the user has control", "      ? await takeOverTaskSpace(NAME) // works once the user has pressed Hand back"],
+  ["After the user confirms it is done, resume the same space:", "Only the user can return control, by pressing **Hand back** in Tandem; until then every call fails and you see nothing of the pages. After they pressed it, resume the same space:"],
+  ["Claim it only when the user explicitly asks. Find it with", "Claim it only when the user explicitly asks. Tandem then asks them to allow it, every time, and waits up to 2 minutes for the answer. Find it with"],
+], "the guide");
 fs.mkdirSync(path.join(sdk, "guide"), { recursive: true });
 fs.writeFileSync(path.join(sdk, "guide", "SKILL.md"), guide);
 fs.writeFileSync(

@@ -40,7 +40,7 @@ Contents
 | **Agent Space** (TaskSpace) | Where an agent works. It is created by name the first time it's used, and it never sees your Spaces. |
 | **Page** | A tab in a Space, labelled `p1`, `p2`, … |
 | **Snapshot** | The page as an accessibility outline, one element per line. Elements you can act on carry `[ref=N]`, plus a stable `loc=` locator when Tandem can find one. |
-| **Control** | At any moment, either the agent or you controls an Agent Space. While you control it (after **Take over**), agent actions fail with `EGO_TASK_SPACE_USER_IN_CONTROL` until you press **Hand back**. |
+| **Control** | At any moment, either the agent or you controls an Agent Space. While you control it (after **Take over**), agents see nothing of its pages and every action fails with `EGO_TASK_SPACE_USER_IN_CONTROL`. Only your **Hand back** returns control; an agent can't take it back. |
 | **Finish** | When the agent is done, it either hands its pages to you (they stay open) or closes the Space. |
 
 A snapshot looks like this:
@@ -129,7 +129,7 @@ so the agent can see where it is.
 
 | Tool | Arguments | What it does |
 | --- | --- | --- |
-| `tandem_open` | `url` (required), `space` | Opens a page in the current tab. A URL without a scheme gets `https://`. |
+| `tandem_open` | `url` (required), `space` | Opens a page in the current tab. A URL without a scheme gets `https://`. If the Space was closed or finished, this starts a fresh one. |
 | `tandem_snapshot` | `space` | Reads the current page again. |
 | `tandem_click` | `ref` or `selector`, `space` | Clicks an element, then waits 0.7 s. `selector` is CSS. |
 | `tandem_fill` | `ref` or `selector`, `text` (required), `enter`, `space` | Replaces a field's text. With `enter: true`, it then presses Enter and waits 1.5 s. |
@@ -139,6 +139,7 @@ so the agent can see where it is.
 | `tandem_scroll` | `direction` (`down` or `up`), `space` | Scrolls by 80% of the window height. |
 | `tandem_back` | `space` | Goes back one page in history. |
 | `tandem_read` | `what` (`text` or `html`), `selector`, `space` | `text` returns visible text, up to 40,000 characters. `html` returns the HTML of `selector` (default `body`) without scripts, styles or SVG, up to 30,000 characters. Returns no snapshot. |
+| `tandem_ask_person` | `what` (required), `space` | Hands the Space to the person for a step only they can do, shows them `what`, and waits up to 45 s for **Hand back**. If they aren't done yet, the reply says so: call it again to keep waiting. |
 | `tandem_screenshot` | `space` | Returns a PNG of the visible page as MCP image content. |
 | `tandem_new_tab` | `url`, `space` | Opens a new tab and makes it the current one. |
 | `tandem_switch_tab` | `label` (required), `space` | Makes `p2` (or another label) the current tab. |
@@ -244,10 +245,10 @@ The script is an ES module run by Node.js, with top-level `await`. It has these 
 
 | Global | Does |
 | --- | --- |
-| `createTaskSpace(name, profileId?)` | Creates an Agent Space. Fails with `EGO_TASK_SPACE_NAME_IN_USE` if the name is taken. |
+| `createTaskSpace(name, { profileId })` | Creates an Agent Space. Fails with `EGO_TASK_SPACE_NAME_IN_USE` if the name is taken. |
 | `useTaskSpace(name)` | Opens an Agent Space this agent already works in. |
-| `takeOverTaskSpace(name)` | Takes control back after the user handed it back. Use `task.userPage()` for the page they were on. |
-| `claimTaskSpace(nameOrId, newName?)` | Takes over a user's Space. Only do this when the user asks. |
+| `takeOverTaskSpace(name)` | Continues after the user pressed **Hand back**. Before that it fails. Use `task.userPage()` for the page they were on. |
+| `claimTaskSpace(nameOrId)` | Asks to work in one of the user's own Spaces. Tandem shows them **Allow** / **Don't allow** every time; no answer within 2 minutes means no. Only do this when the user asks. The Space stays theirs: closing it closes only the tabs you opened. |
 | `listTaskSpaces()` | Lists all Spaces: `{ id, name, ownership, … }`. |
 | `listProfiles()` | Lists browser profiles. |
 | `help(topic?)` | Prints signatures, e.g. `help("page.click")`. |
@@ -275,7 +276,7 @@ The script's last line of output always lists the Space's open pages, so the nex
 | Group | Members |
 | --- | --- |
 | State | `label`, `spaceId`, `openedBy`, `targetId`, `url()`, `title()`, `info()` |
-| Observe | `snapshot({ scope: "viewport" \| "full_page" \| "subtree", root })`, `screenshot({ path })` |
+| Observe | `snapshot({ scope: "only_within_viewport" \| "full_page" \| "subtree", root })`, `screenshot({ path })` |
 | Navigate and wait | `goto(url, { timeout })`, `reload()`, `waitForURL()`, `waitForSelector(sel, { state })`, `waitForLoadState()`, `waitForFunction(fn, arg, { timeout })`, `waitForEvent("popup" \| "download")`, `waitForTimeout(ms)` |
 | Act | `click()`, `dblclick()`, `hover()`, `dragAndDrop()`, `fill()`, `selectOption()`, `focus()`, `press()`, `setInputFiles()`, `waitForFileChooser()`, `close()` |
 | Dialogs | `acceptDialog(text?)`, `dismissDialog()` |
@@ -337,10 +338,10 @@ Calls:
 | `listProfiles` | | profiles |
 | `listTaskSpaces` | | Spaces |
 | `createTaskSpace` | `name, profileId?` | `{ id, name, … }` |
-| `claimTaskSpace` | `id, name?` | `{ id, name, … }` |
+| `claimTaskSpace` | `id` | `{ id, name, … }`, once the user allows it |
 | `createTab` | `url` | tab |
 | `listTabs` | | tabs |
-| `snapshot` | `{ scope, root }` | snapshot text |
+| `snapshot` | `{ scope, root }` | `{ content, refs }` |
 | `closeTaskSpace` | | |
 | `completeTaskSpace` | | |
 | `handOffTaskSpace` | | |
@@ -533,7 +534,7 @@ tandem-browser help
 
 | Code | Meaning | What to do |
 | --- | --- | --- |
-| `EGO_TASK_SPACE_USER_IN_CONTROL` | The user took over the Space. | Stop. Wait for Hand back, then use `takeOverTaskSpace`. |
+| `EGO_TASK_SPACE_USER_IN_CONTROL` | The user has control of the Space. | Stop. Wait until they press Hand back, then use `takeOverTaskSpace`. |
 | `EGO_TASK_SPACE_NOT_FOUND` | There's no Space with that name. | `createTaskSpace` |
 | `EGO_TASK_SPACE_NAME_IN_USE` | The name is taken. | Use `useTaskSpace` or pick another name. |
 | `EGO_TASK_SPACE_NOT_SELECTED` | A low-level call was made with no Space. | Select a Space first. |
@@ -553,8 +554,11 @@ tandem-browser help
 
 ## 11. Safety model
 
-- Agents work only in Agent Spaces. Your own Spaces are never visible to the MCP server or the CDP endpoint.
-- You can take over any Agent Space at any time. While you have it, agent input is refused.
+- Agents work only in Agent Spaces. Your own Spaces are never open to the MCP server or the CDP endpoint. A script can
+  ask to use one, and Tandem asks you every time. **Allow** covers all its tabs and the sites you're signed in to there.
+- You can take over any Agent Space at any time. While you have it, agents are detached from its pages: they can't act,
+  read them, or see their network traffic. Only **Hand back** lets them in again. CDP clients stay connected and get an
+  error that says you have control.
 - The bridge socket and CDP token are readable only by your user. CDP requests with an `Origin` header are refused,
   so web pages can't connect.
 - The built-in agents never type passwords, one-time codes or payment details. They never press "Sign in with …"

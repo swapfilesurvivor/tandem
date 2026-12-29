@@ -21,6 +21,7 @@ export class State extends EventEmitter {
     this.defaultProfileId = "Default";
     this.activeSpaceId = null; // the Space the user is looking at
     this.storageAllow = []; // sites that get storage access without a prompt
+    this.reportTo = ""; // who gets bug reports; kept on this computer only
     this.load();
   }
 
@@ -30,6 +31,7 @@ export class State extends EventEmitter {
       if (Array.isArray(data.profiles) && data.profiles.length) this.profiles = data.profiles;
       if (data.defaultProfileId) this.defaultProfileId = data.defaultProfileId;
       this.nextSpaceId = data.nextSpaceId || 1;
+      if (typeof data.reportTo === "string") this.reportTo = data.reportTo;
       if (Array.isArray(data.storageAllow)) this.storageAllow = data.storageAllow.filter((h) => typeof h === "string");
       this.saved = data.spaces || [];
     } catch {
@@ -39,7 +41,7 @@ export class State extends EventEmitter {
 
   save() {
     const spaces = [...this.spaces.values()]
-      .filter((s) => s.ownership === "user")
+      .filter((s) => s.ownership === "user" || s.borrowed) // the person's own, also while an agent uses it
       .map((s) => ({
         id: s.id,
         name: s.name,
@@ -53,6 +55,7 @@ export class State extends EventEmitter {
       defaultProfileId: this.defaultProfileId,
       nextSpaceId: this.nextSpaceId,
       storageAllow: this.storageAllow,
+      reportTo: this.reportTo,
       spaces,
     };
     fs.mkdirSync(this.dir, { recursive: true });
@@ -98,8 +101,8 @@ export class State extends EventEmitter {
       tabs: [],
       activeTab: null,
       agentState: "",
-      control: createdBy === "agent" ? "agent" : "user", // who drives it now
-      controlReason: null, // why the user has it (ego reason key)
+      control: createdBy === "agent" ? "agent" : "user", // who drives it now (see control.js)
+      controlReason: null,
     };
     if (space.id >= this.nextSpaceId) this.nextSpaceId = space.id + 1;
     this.spaces.set(space.id, space);
@@ -126,10 +129,12 @@ export class State extends EventEmitter {
           id: s.id,
           name: s.name,
           createdBy: s.createdBy,
-          ownership: s.ownership,
+          // "agentDelegatedToUser": the agent's Space, with the person in control (or just handed back)
+          ownership: s.ownership === "agent" && (s.control !== "agent" || s.returned) ? "agentDelegatedToUser" : s.ownership,
           profileId: s.profileId,
           profileName: profile?.name,
-          recentTabTitles: s.tabs.slice(-5).map((t) => t.title()),
+          // what the person has open is not for agents
+          recentTabTitles: s.ownership === "agent" && s.control === "agent" ? s.tabs.slice(-5).map((t) => t.title()) : [],
         };
       }),
     };

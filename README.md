@@ -62,7 +62,7 @@ For other clients, add a stdio server with the command `tandem-browser` and the
 argument `mcp`. The tools are `tandem_open`, `tandem_snapshot`, `tandem_click`,
 `tandem_fill`, `tandem_select`, `tandem_upload`, `tandem_press`, `tandem_scroll`,
 `tandem_back`, `tandem_read`, `tandem_screenshot`, `tandem_new_tab`,
-`tandem_switch_tab`, `tandem_finish` and `tandem_cdp_url`. Set `TANDEM_MCP_SPACE`
+`tandem_switch_tab`, `tandem_ask_person`, `tandem_finish` and `tandem_cdp_url`. Set `TANDEM_MCP_SPACE`
 to choose the Space's name.
 
 Full reference for every interface (MCP, CDP, scripts, the bridge socket, the
@@ -220,12 +220,21 @@ Tandem (Electron/Chromium) <── bridge: task spaces, snapshots, filtered CDP
 
 ## Safety
 
-- Agents only reach Spaces they created or that you let them claim.
+- Agents only reach Spaces they created. To use one of yours they have to ask,
+  every time, and they can never close it.
 - Any permission prompt (camera, location, ...) in an agent Space pauses the
   agent and asks you.
-- Taking over a Space blocks every agent command in it until you hand it back.
+- While you have control of a Space, agents see nothing of it and every command
+  fails. Only your Hand back lets them in again.
 - Nothing listens on the network: the bridge is a user-only Unix socket. The
   Chromium debugging port is bound to 127.0.0.1.
+
+## Report a bug
+
+**Report a bug** at the top of the sidebar takes a picture of the window and shows
+it to you. **Write email** then opens a Gmail message with the picture and details
+filled in. Nothing is sent until you press Send. The address you enter is kept on
+your computer only.
 
 ## Develop
 
@@ -238,7 +247,6 @@ npm run dist         # build the AppImage into dist/
 
 ## Not yet
 
-- Refs for buttons inside cross-origin iframes (their text still shows).
 - Agent Spaces do not survive a browser restart.
 - Puppeteer 22+ over CDP (it expects Chrome's "tab" targets). Playwright works.
 

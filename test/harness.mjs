@@ -22,7 +22,7 @@ async function until(what, check, ms = 10000) {
   }
   throw new Error(`timed out waiting for ${what}`);
 }
-const launch = () => spawn(path.join(root, "node_modules/electron/dist/electron"), [root, "--ozone-platform=headless", "--no-sandbox", "--enable-unsafe-swiftshader"], { env, stdio: process.env.TANDEM_TEST_LOG ? ["ignore", fs.openSync(process.env.TANDEM_TEST_LOG, "a"), fs.openSync(process.env.TANDEM_TEST_LOG, "a")] : "ignore" });
+const launch = () => spawn(path.join(root, "node_modules/electron/dist/electron"), [root, "--ozone-platform=headless", "--no-sandbox", "--enable-unsafe-swiftshader", ...(process.env.TANDEM_TEST_ARGS?.split(" ") || [])], { env, stdio: process.env.TANDEM_TEST_LOG ? ["ignore", fs.openSync(process.env.TANDEM_TEST_LOG, "a"), fs.openSync(process.env.TANDEM_TEST_LOG, "a")] : "ignore" });
 const exited = (p) => new Promise((r) => (p.exitCode !== null || p.signalCode ? r(p.exitCode) : p.once("exit", r)));
 const run = (args, input = "") =>
   new Promise((resolve) => {

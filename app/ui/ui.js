@@ -48,7 +48,7 @@ function renderSpaces() {
       nm.title = s.name;
       meta.append(nm);
       let sub = `${s.tabs.length} tab${s.tabs.length === 1 ? "" : "s"}`;
-      if (own === "agent") sub = s.permission ? "Needs you" : s.control === "user" ? "Paused, you have control" : s.agentState || "Agent working";
+      if (own === "agent") sub = s.permission || s.handedOff ? "Needs you" : s.control === "user" ? "Paused, you have control" : s.agentState || "Agent working";
       meta.append(el("span", "sub", sub));
       if (s.agent) {
         const who = el("span", "who");
@@ -143,15 +143,29 @@ function renderBanner() {
   const s = activeSpace();
   const b = $("banner");
   const action = $("banner-action");
-  $("banner-allow").hidden = $("banner-deny").hidden = $("banner-always").hidden = true;
+  $("banner-allow").hidden = $("banner-deny").hidden = $("banner-always").hidden = $("banner-keep").hidden = true;
+  $("banner-deny").textContent = "Deny";
   action.hidden = false;
-  if (!s || (s.ownership !== "agent" && !s.permission)) {
+  const claim = S.claims?.[0];
+  if (claim) { // shown whichever Space you are in
+    b.hidden = false;
+    b.className = "user";
+    $("banner-text").textContent = `${claim.who} wants to use your Space "${claim.space}": all its tabs, and every site you are signed in to there.`;
+    $("banner-allow").hidden = $("banner-deny").hidden = false;
+    $("banner-deny").textContent = "Don't allow";
+    $("banner-allow").onclick = () => api.send("ui:claim", { id: claim.id, allow: true });
+    $("banner-deny").onclick = () => api.send("ui:claim", { id: claim.id, allow: false });
+    action.hidden = true;
+  } else if (!s || (s.ownership !== "agent" && !s.permission)) {
     b.hidden = true;
   } else if (s.permission) {
     b.hidden = false;
     b.className = "user";
     $("banner-text").textContent = `${REASONS[s.permission.permission] || REASONS.permission_prompt} (${host(s.permission.origin)})` + (s.ownership === "agent" ? ". The agent waits for your answer." : "");
     $("banner-allow").hidden = $("banner-deny").hidden = false;
+    $("banner-allow").onclick = () => api.send("ui:permission", { id: s.id, allow: true });
+    $("banner-deny").onclick = () => api.send("ui:permission", { id: s.id, allow: false });
+    $("banner-always").onclick = () => api.send("ui:permission", { id: s.id, allow: true, always: true });
     $("banner-always").hidden = s.permission.permission !== "storage_access";
     action.hidden = true;
   } else if (s.control === "agent") {
@@ -163,7 +177,12 @@ function renderBanner() {
   } else {
     b.hidden = false;
     b.className = "user";
-    $("banner-text").textContent = `You have control. ${s.agent ? `${s.agent.name} (${s.agent.via})` : "The agent"} is paused in this Space.`;
+    const who = s.agent ? `${s.agent.name} (${s.agent.via})` : "The agent";
+    $("banner-text").textContent = s.handedOff
+      ? `${who} needs you here${s.agentState ? ": " + s.agentState : ""}. It sees nothing until you hand back.`
+      : `You have control. ${who} is paused and sees nothing in this Space.`;
+    $("banner-keep").hidden = !s.borrowed;
+    $("banner-keep").onclick = () => api.send("ui:takeOver", s.id);
     action.textContent = "Hand back to agent";
     action.onclick = () => api.send("ui:handBack", s.id);
   }
@@ -286,6 +305,40 @@ $("import-form").onsubmit = async (e) => {
   $("import-go").disabled = false;
   out.className = r.ok ? "" : "bad";
   out.textContent = r.message;
+};
+
+$("open-report").onclick = async () => {
+  const snap = await api.ask("ui:reportSnap"); // before the dialog covers what they want to show
+  const load = (src) => new Promise((r) => { const i = new Image(); i.onload = () => r(i); i.src = src; });
+  const ui = await load(snap.ui);
+  const canvas = $("report-picture");
+  canvas.width = ui.width;
+  canvas.height = ui.height;
+  const g = canvas.getContext("2d");
+  g.drawImage(ui, 0, 0);
+  if (snap.page) {
+    const scale = ui.width / snap.width;
+    const at = [snap.bounds.x, snap.bounds.y, snap.bounds.width, snap.bounds.height].map((n) => n * scale);
+    g.fillStyle = "#fff";
+    g.fillRect(...at);
+    g.drawImage(await load(snap.page), ...at);
+  }
+  $("report-text").value = `\n\n${snap.details}`;
+  $("report-to").value = snap.to;
+  $("report-dialog").hidden = false;
+  api.send("ui:top", window.innerHeight);
+  $("report-text").focus();
+  $("report-text").setSelectionRange(0, 0);
+};
+function closeReport() {
+  $("report-dialog").hidden = true;
+  renderBanner();
+}
+$("report-close").onclick = closeReport;
+$("report-form").onsubmit = (e) => {
+  e.preventDefault();
+  api.ask("ui:reportMail", { to: $("report-to").value.trim(), text: $("report-text").value.trim(), picture: $("report-picture").toDataURL("image/png") });
+  closeReport();
 };
 
 $("chat-form").onsubmit = (e) => {
@@ -566,9 +619,6 @@ $("seq-details").onclick = () => {
 $("seq-step").onclick = () => api.send("ui:seqControl", "step");
 $("seq-continue").onclick = () => api.send("ui:seqControl", "continue");
 
-$("banner-always").onclick = () => api.send("ui:permission", { id: S.activeSpaceId, allow: true, always: true });
-$("banner-allow").onclick = () => api.send("ui:permission", { id: S.activeSpaceId, allow: true });
-$("banner-deny").onclick = () => api.send("ui:permission", { id: S.activeSpaceId, allow: false });
 $("new-tab").onclick = () => api.send("ui:newTab");
 document.querySelectorAll("[data-nav]").forEach((b) => (b.onclick = () => api.send("ui:nav", b.dataset.nav)));
 $("urlform").onsubmit = (e) => {
@@ -619,12 +669,13 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && !$("dialog").hidden) closeDialog();
   if (e.key === "Escape" && !$("storage-dialog").hidden) closeStorage();
   if (e.key === "Escape" && !$("import-dialog").hidden) closeImport();
+  if (e.key === "Escape" && !$("report-dialog").hidden) closeReport();
   if (e.ctrlKey && e.key.toLowerCase() === "t") api.send("ui:newTab");
   if (e.ctrlKey && e.key.toLowerCase() === "l") $("url").focus();
 });
 // While a dialog is open the page view stays out of its way; otherwise it sits under the top bar.
 function sendTop() {
-  const dialogOpen = ["dialog", "storage-dialog", "import-dialog", "seq-dialog"].some((id) => !$(id).hidden);
+  const dialogOpen = ["dialog", "storage-dialog", "import-dialog", "report-dialog", "seq-dialog"].some((id) => !$(id).hidden);
   api.send("ui:top", dialogOpen ? window.innerHeight : $("top").getBoundingClientRect().height);
 }
 window.addEventListener("resize", sendTop);

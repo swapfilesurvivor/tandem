@@ -10,6 +10,7 @@ import path from "node:path";
 import WebSocket, { WebSocketServer } from "ws";
 import { EgoError } from "./state.js";
 import { takeSnapshot } from "./snapshot.js";
+import { PERSON_HAS_CONTROL } from "./control.js";
 
 export function socketPath() {
   const base = process.env.XDG_RUNTIME_DIR || os.tmpdir();
@@ -45,6 +46,7 @@ const FORWARD = new Set([
 
 export async function startBridge(api, userData) {
   const wsUrl = await browserWsUrl(userData);
+  api.controlChanged = (space) => { for (const c of connections) c.controlChanged(space); };
   const sock = socketPath();
   fs.mkdirSync(path.dirname(sock), { recursive: true, mode: 0o700 });
   try { fs.unlinkSync(sock); } catch {}
@@ -81,12 +83,12 @@ export async function startCdpServer(api, wsUrl, dir) {
     const r = req.headers.origin ? null : parse(req.url);
     const json = (code, body) => { res.writeHead(code, { "content-type": "application/json" }); res.end(JSON.stringify(body)); };
     if (!r) return json(403, { error: "forbidden" });
-    if (!r.space) return json(404, { error: `No Agent Space named ${decodeURIComponent(r.key)}. Create it first (tandem-browser or the MCP tool tandem_open_space).` });
+    if (!r.space) return json(404, { error: `No Agent Space named ${decodeURIComponent(r.key)}. Create it first (with tandem-browser, or the MCP tool tandem_open).` });
     const host = req.headers.host || `127.0.0.1:${server.address().port}`;
     const ws = `ws://${host}/${token}/${r.key}`;
     if (r.rest === "/json/version") return json(200, { Browser: `Tandem/${api.version}`, "Protocol-Version": "1.3", webSocketDebuggerUrl: ws });
     if (r.rest === "/json" || r.rest === "/json/list") {
-      return json(200, r.space.tabs.map((t) => ({ id: t.targetId, type: "page", title: t.title(), url: t.wc.getURL() })));
+      return json(200, !api.maySee(r.space) ? [] : r.space.tabs.map((t) => ({ id: t.targetId, type: "page", title: t.title(), url: t.wc.getURL() })));
     }
     json(404, { error: "not found" });
   });
@@ -109,6 +111,7 @@ export async function startCdpServer(api, wsUrl, dir) {
       };
       const conn = new Connection(adapter, api, wsUrl);
       conn.client = { via: "CDP", name: "" };
+      conn.plain = true;
       client.on("message", (data) => conn.onCdp({ space: spaceId, msg: data.toString() }));
       client.on("close", () => conn.close());
       client.on("error", () => conn.close());
@@ -161,6 +164,12 @@ class Connection {
     this.spaces = new Set(); // task spaces this connection has driven
     this.announced = new Set(); // targetIds this client has been told about
     this.prompts = new Map(); // targetId -> answer(text | null) for an open prompt()
+    this.pageSessions = new Map(); // sessionId -> targetId, for the pages themselves (not their frames)
+    this.attached = new Map(); // targetId -> promise of an auto-attach, so callers can wait for it
+    this.downloads = new Map(); // guid -> promise: may this client hear about it?
+    this.frames = new Map(); // targetId of a frame with its own session -> targetId of its page
+    this.plain = false; // an ordinary CDP client: errors go to the command that caused them
+    this.gone = new AbortController(); // the client left: stop waiting on its behalf
     connections.add(this);
     let buf = "";
     conn.setEncoding("utf8");
@@ -179,12 +188,13 @@ class Connection {
 
   close() {
     connections.delete(this);
+    this.gone.abort();
     for (const answer of [...this.prompts.values()]) answer(null);
     this.ws?.close();
   }
 
   pageSessionsOf(targetId) {
-    return [...(this.pageSessions || [])].filter(([s, t]) => t === targetId && this.sessions.has(s)).map(([s]) => s);
+    return [...this.pageSessions].filter(([s, t]) => t === targetId && this.sessions.has(s)).map(([s]) => s);
   }
 
   pageEvent(targetId, method, params) {
@@ -245,7 +255,7 @@ class Connection {
         return r;
       }
       case "claimTaskSpace": {
-        const r = api.claimTaskSpace(args[0], args[1]);
+        const r = await api.claimTaskSpace(args[0], this.client, this.gone.signal);
         this.spaces.add(r.id);
         api.noteClient(r.id, this.client);
         return r;
@@ -264,7 +274,9 @@ class Connection {
         const tab = space.activeTab;
         if (!tab || tab.wc.isDestroyed()) throw new EgoError("No page in task space", "EGO_WEB_CONTENTS_UNAVAILABLE");
         try {
-          return await takeSnapshot(tab.wc, args[0] || {});
+          const shot = await takeSnapshot(tab.wc, args[0] || {});
+          api.requireAgentControl(space); // the person may have taken over meanwhile
+          return shot;
         } catch (e) {
           if (e instanceof EgoError) throw e;
           throw new EgoError(String(e?.message || e), "EGO_SNAPSHOT_FAILED");
@@ -306,6 +318,41 @@ class Connection {
     return Boolean(tab && this.spaces.has(tab.space.id) && tab.space.ownership === "agent");
   }
 
+  // Its pages, and not while the person works in them.
+  seesTarget(targetId) {
+    return this.ownsTarget(targetId) && this.api.maySee(this.api.tabForTarget(targetId).space);
+  }
+
+  // Control of a Space moved. When the person takes it, this client is detached from the pages:
+  // whatever it was listening to (network, console, scripts it added) ends there. After Hand back
+  // it can attach again; a client that attaches by itself sees the pages come back.
+  controlChanged(space) {
+    if (!this.spaces.has(space.id)) return;
+    if (this.api.maySee(space)) {
+      if (this.autoAttach) for (const tab of space.tabs) if (tab.targetId) this.attachTarget(tab.targetId);
+      return;
+    }
+    const targets = new Set(space.tabs.map((t) => t.targetId));
+    let cut = false;
+    for (const [k, req] of [...this.pending]) {
+      if (!targets.has(this.sessions.get(req.sessionId))) continue;
+      cut = true;
+      this.pending.delete(k);
+      if (this.plain) this.reply({ id: req.id, sessionId: req.sessionId }, null, PERSON_HAS_CONTROL);
+    }
+    if (cut && !this.plain) this.cdpError(space.controlReason || "manual_takeover", "EGO_TASK_SPACE_USER_IN_CONTROL");
+    for (const [sessionId, targetId] of [...this.pageSessions]) if (targets.has(targetId)) this.detachPage(sessionId, targetId);
+    for (const [sessionId, targetId] of [...this.sessions]) if (targets.has(targetId)) this.sessions.delete(sessionId);
+    for (const t of targets) this.attached.delete(t);
+  }
+
+  detachPage(sessionId, targetId) {
+    this.pageSessions.delete(sessionId);
+    this.sessions.delete(sessionId);
+    this.internal("Target.detachFromTarget", { sessionId }).catch(() => {});
+    this.send({ t: "cdp", msg: JSON.stringify({ method: "Target.detachedFromTarget", params: { sessionId, targetId } }) });
+  }
+
   openWs() {
     if (this.ws) return;
     this.ws = new WebSocket(this.wsUrl, { perMessageDeflate: false, maxPayload: 512 * 1024 * 1024 });
@@ -333,6 +380,9 @@ class Connection {
       space = this.requireSpace(spaceId);
       this.api.requireAgentControl(space);
     } catch (e) {
+      if (this.plain && e.error_code === "EGO_TASK_SPACE_USER_IN_CONTROL") {
+        try { return this.reply(JSON.parse(raw), null, PERSON_HAS_CONTROL); } catch {}
+      }
       return this.cdpError(e.message, e.error_code || "EGO_CDP_SEND_FAILED");
     }
     this.spaces.add(space.id);
@@ -347,7 +397,7 @@ class Connection {
 
     if (msg.sessionId) {
       const owner = this.sessions.get(msg.sessionId);
-      if (!owner || !this.ownsTarget(owner)) return this.reply(msg, null, "Session with given id not found.");
+      if (!owner || !this.seesTarget(owner)) return this.reply(msg, null, "Session with given id not found.");
       if (method === "Page.handleJavaScriptDialog" && this.prompts.has(owner)) {
         this.reply(msg, {});
         return this.prompts.get(owner)(params.accept ? params.promptText ?? "" : null);
@@ -358,7 +408,7 @@ class Connection {
         const tab = this.api.tabForTarget(owner);
         if (tab && this.isPageSession(msg.sessionId, owner)) this.api.showCursor(tab, params.x, params.y, params.type === "mousePressed");
       }
-      this.pending.set(this.key(msg), { method, params, space: space.id });
+      this.pending.set(this.key(msg), { method, params, id: msg.id, sessionId: msg.sessionId });
       return this.toBrowser(msg);
     }
 
@@ -373,13 +423,13 @@ class Connection {
         }
         case "Target.activateTarget": {
           const tab = this.api.tabForTarget(params.targetId);
-          if (!tab || !this.ownsTarget(params.targetId)) return this.reply(msg, null, "No target with given id found");
+          if (!tab || !this.seesTarget(params.targetId)) return this.reply(msg, null, "No target with given id found");
           this.api.activateTab(tab);
           return this.reply(msg, {});
         }
         case "Target.closeTarget": {
           const tab = this.api.tabForTarget(params.targetId);
-          if (!tab || !this.ownsTarget(params.targetId)) return this.reply(msg, null, "No target with given id found");
+          if (!tab || !this.seesTarget(params.targetId)) return this.reply(msg, null, "No target with given id found");
           this.api.closeTab(tab);
           return this.reply(msg, { success: true });
         }
@@ -395,11 +445,11 @@ class Connection {
           if (!params.discover && this.autoAttach) return this.reply(msg, {}); // keep our own discovery on
           break;
         case "Target.attachToTarget":
-          if (!this.ownsTarget(params.targetId)) return this.reply(msg, null, "No target with given id found");
+          if (!this.seesTarget(params.targetId)) return this.reply(msg, null, "No target with given id found");
           if (params.flatten === false) return this.reply(msg, null, "Only flattened sessions are supported");
           break;
         case "Target.getTargetInfo":
-          if (params.targetId && !this.ownsTarget(params.targetId)) return this.reply(msg, null, "No target with given id found");
+          if (params.targetId && !this.seesTarget(params.targetId)) return this.reply(msg, null, "No target with given id found");
           break;
         case "Target.detachFromTarget":
           if (params.sessionId && !this.sessions.has(params.sessionId)) return this.reply(msg, null, "No session with given id found");
@@ -410,7 +460,7 @@ class Connection {
     } catch (e) {
       return this.reply(msg, null, String(e?.message || e));
     }
-    this.pending.set(this.key(msg), { method, params, space: space.id });
+    this.pending.set(this.key(msg), { method, params, id: msg.id, sessionId: msg.sessionId });
     this.toBrowser(msg);
   }
 
@@ -434,9 +484,8 @@ class Connection {
   }
 
   attachTarget(targetId) {
-    (this.attached ||= new Map()); // targetId -> promise, so callers can wait for it
     if (!this.attached.has(targetId)) {
-      if (!this.ownsTarget(targetId)) return Promise.resolve();
+      if (!this.seesTarget(targetId)) return Promise.resolve();
       this.attached.set(targetId, this.doAttach(targetId));
     }
     return this.attached.get(targetId);
@@ -447,8 +496,9 @@ class Connection {
       const { targetInfo } = await this.internal("Target.getTargetInfo", { targetId });
       if (targetInfo.type !== "page") return;
       const { sessionId } = await this.internal("Target.attachToTarget", { targetId, flatten: true });
+      if (!this.seesTarget(targetId)) return void this.internal("Target.detachFromTarget", { sessionId }).catch(() => {});
       this.sessions.set(sessionId, targetId);
-      (this.pageSessions ||= new Map()).set(sessionId, targetId);
+      this.pageSessions.set(sessionId, targetId);
       this.emulateFocus(sessionId);
       this.announced.add(targetId);
       this.send({ t: "cdp", msg: JSON.stringify({ method: "Target.attachedToTarget", params: { sessionId, targetInfo: { ...targetInfo, attached: true }, waitingForDebugger: false } }) });
@@ -466,7 +516,7 @@ class Connection {
   }
 
   isPageSession(sessionId, owner) {
-    return this.pageSessions?.get(sessionId) === owner;
+    return this.pageSessions.get(sessionId) === owner;
   }
 
   key(msg) {
@@ -490,17 +540,23 @@ class Connection {
       const req = this.pending.get(k);
       this.pending.delete(k);
       if (!req) return;
+      if (["Target.attachToTarget", "Target.getTargetInfo"].includes(req.method) && req.params.targetId && !this.seesTarget(req.params.targetId)) {
+        // the person took over while Chromium answered
+        if (msg.result?.sessionId) this.internal("Target.detachFromTarget", { sessionId: msg.result.sessionId }).catch(() => {});
+        return this.reply(msg, null, PERSON_HAS_CONTROL);
+      }
       if (req.method === "Target.getTargets" && msg.result?.targetInfos) {
-        msg.result.targetInfos = msg.result.targetInfos.filter((t) => this.ownsTarget(t.targetId));
+        msg.result.targetInfos = msg.result.targetInfos.filter((t) => this.seesTarget(t.targetId));
         for (const t of msg.result.targetInfos) this.announced.add(t.targetId);
       }
       if (req.method === "Target.attachToTarget" && msg.result?.sessionId) {
         this.sessions.set(msg.result.sessionId, req.params.targetId);
-        (this.pageSessions ||= new Map()).set(msg.result.sessionId, req.params.targetId);
+        this.pageSessions.set(msg.result.sessionId, req.params.targetId);
         this.emulateFocus(msg.result.sessionId);
       }
       if (req.method === "Target.detachFromTarget" && req.params.sessionId) {
         this.sessions.delete(req.params.sessionId);
+        this.pageSessions.delete(req.params.sessionId);
       }
       if (req.method === "Target.getTargetInfo" && !req.params.targetId) {
         // The browser target itself: harmless, pass through.
@@ -511,10 +567,11 @@ class Connection {
     // Events.
     if (msg.sessionId) {
       const owner = this.sessions.get(msg.sessionId);
-      if (!owner) return;
+      if (!owner || !this.seesTarget(owner)) return;
       if (msg.method === "Target.attachedToTarget" && msg.params?.sessionId) {
         // A child of a page we own (an OOPIF or worker): it belongs to the same page.
         this.sessions.set(msg.params.sessionId, owner);
+        this.frames.set(msg.params.targetInfo?.targetId, owner);
       }
       if (msg.method === "Target.detachedFromTarget" && msg.params?.sessionId) {
         this.sessions.delete(msg.params.sessionId);
@@ -526,7 +583,7 @@ class Connection {
     if (m === "Target.targetCreated" || m === "Target.targetInfoChanged") {
       const id = msg.params?.targetInfo?.targetId;
       const deliver = () => {
-        if (this.ownsTarget(id)) {
+        if (this.seesTarget(id)) {
           this.announced.add(id);
           if (this.clientDiscover || !this.discovering) this.send({ t: "cdp", msg: JSON.stringify(msg) });
           if (this.autoAttach && m === "Target.targetCreated") this.attachTarget(id);
@@ -550,11 +607,33 @@ class Connection {
       const sid = msg.params?.sessionId;
       if (this.sessions.has(sid)) {
         this.sessions.delete(sid);
+        this.pageSessions.delete(sid);
         this.send({ t: "cdp", msg: JSON.stringify(msg) });
       }
       return;
     }
     if (m === "Target.attachedToTarget") return; // only page-level auto-attach is allowed
-    if (m.startsWith("Browser.download")) return this.send({ t: "cdp", msg: JSON.stringify(msg) });
+    if (m.startsWith("Browser.download")) return this.onDownload(msg);
+  }
+
+  // Chromium reports every download in the browser. Pass on those of this client's own pages.
+  async onDownload(msg) {
+    const { guid, frameId } = msg.params || {};
+    if (msg.method === "Browser.downloadWillBegin") this.downloads.set(guid, this.ownsFrame(frameId));
+    const own = this.downloads.get(guid);
+    if (["completed", "canceled"].includes(msg.params?.state)) this.downloads.delete(guid);
+    if (await own) this.send({ t: "cdp", msg: JSON.stringify(msg) });
+  }
+
+  async ownsFrame(frameId) {
+    if (this.api.tabForTarget(frameId)) return this.seesTarget(frameId);
+    if (this.frames.has(frameId)) return this.seesTarget(this.frames.get(frameId));
+    const has = (tree) => tree.frame.id === frameId || (tree.childFrames || []).some(has);
+    for (const [sessionId, targetId] of this.pageSessions) {
+      if (!this.seesTarget(targetId)) continue;
+      const tree = await this.internal("Page.getFrameTree", {}, sessionId).catch(() => null);
+      if (tree && has(tree.frameTree)) return true;
+    }
+    return false;
   }
 }

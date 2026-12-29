@@ -549,7 +549,7 @@ const EGO_ERROR_MESSAGES = {
     EGO_TASK_SPACE_INACTIVE: [
         "This task space is no longer assigned to the agent: its task has ended, either through task.finish() or by the user, so browser commands are paused.",
         "This is a hard stop, not an obstacle to route around — do not retry and do not take ownership back on your own. takeOverTaskSpace() cannot resume an ended task.",
-        "Wait until the user explicitly asks you to continue in this space, then claim it and resume:",
+        "Wait until the user explicitly asks you to continue in this space, then claim it (Tandem asks them to allow it) and resume:",
         "  const task = await claimTaskSpace(name)",
         "",
         `Offer the user choices like "Continue" or "Done" if your harness supports it; otherwise tell them: "This task has ended and the space is yours. Reply 'continue' if you want me to resume in it."`,
@@ -557,10 +557,10 @@ const EGO_ERROR_MESSAGES = {
     EGO_TASK_SPACE_USER_IN_CONTROL: [
         "Control of this task space is with the user, either through task.handOff() or a takeover in the browser, so browser commands are paused.",
         "This is a hard stop, not an obstacle to route around — do not retry and do not take control back on your own.",
-        "Wait until the user explicitly asks you to continue, then take control back and resume:",
+        "Only the user can return control, by pressing Hand back in Tandem. Wait for that, then resume:",
         "  const task = await takeOverTaskSpace(name)",
         "",
-        `Offer the user choices like "Continue" or "Finish task" if your harness supports it; otherwise tell them: "You now control this task space. Reply 'continue' when ready and I will resume."`,
+        `Offer the user choices like "Continue" or "Finish task" if your harness supports it; otherwise tell them: "You now control this Space. Press Hand back in Tandem when you are done, then tell me to continue."`,
     ].join("\n"),
 };
 const USER_CONTROL_GUIDANCE = EGO_ERROR_MESSAGES.EGO_TASK_SPACE_USER_IN_CONTROL;
@@ -591,7 +591,7 @@ function userPromptGuidance(firstLine) {
     return [
         firstLine,
         "The user now controls this task space. Wait for the user to handle the prompt.",
-        "Resume only after the user confirms, using takeOverTaskSpace(name).",
+        "Resume only after the user has answered it, using takeOverTaskSpace(name).",
     ].join("\n");
 }
 /** Type guard for codes this build knows about. */

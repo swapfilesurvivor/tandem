@@ -33,50 +33,110 @@ function runCli(script) {
     child.stderr.on("data", (d) => (stderr += d));
     child.on("close", (code) => {
       const line = stdout.split("\n").find((l) => l.startsWith("@@STATE "));
-      if (line) return resolve(JSON.parse(line.slice(8)));
+      if (line) {
+        const r = JSON.parse(line.slice(8));
+        return resolve(r.error ? { ...r, error: plainly(r.error) } : r);
+      }
       const lines = (stderr || stdout).trim().split("\n");
       const msg = lines.find((l) => /^\s*(\w*Error|Uncaught|\[tandem-browser\])/.test(l)) || lines.find((l) => l.trim() && !/^\s+at /.test(l));
-      resolve({ ok: false, error: (msg || `exit ${code}`).trim().slice(0, 600), fatal: code === 3 });
+      resolve({ ok: false, error: plainly((msg || `exit ${code}`).trim().slice(0, 600)), fatal: code === 3 });
     });
     child.stdin.end(script);
   });
 }
 
+// Space names the client uses -> the Space's real name. They differ once a finished Space's
+// name is taken: its pages are the person's, so a new Space gets a number.
+const names = new Map();
+
+// Runs in every script. The browser library ends a script on some errors, even caught ones,
+// so the scripts look before they act, and runCli words what still comes out.
+const WHY = `
+const why = (e) => String(e?.message || e).split(String.fromCharCode(10)).slice(0, 3).join(" ");
+const stop = (error) => console.log("@@STATE " + JSON.stringify({ ok: false, error }));`;
+
+// In words that tell the agent what to do.
+const plainly = (error) =>
+  /Control of this task space is with the user/.test(error)
+    ? "The person has control of this Space, so you cannot act in it or see its pages. Only they can give it back, by pressing Hand back. To wait for that, call tandem_ask_person; otherwise stop."
+    : error;
+
 // One step in a Space: open it (creating it the first time), pick the tab, run
 // `body` with `task`, `page` and `out` in scope, then report the page.
-function step(space, body, { snapshot = true } = {}) {
+// A Space that ended is not quietly made again: only a call that opens a page (`fresh`) starts a new one.
+function step(space, body, { snapshot = true, fresh = false } = {}) {
   const tab = current.get(space) || "p1";
-  const script = `
+  const script = `${WHY}
+let name = ${JSON.stringify(names.get(space) || space)};
+const all = await listTaskSpaces();
+const found = all.find((s) => s.name === name);
+if (!${fresh} && !found && ${names.has(space)}) return stop("This Space is gone: the person closed it, or Tandem was restarted. If they still want this, call tandem_open to start a fresh one.");
+if (!${fresh} && found?.ownership === "user") return stop("This Space is finished and its pages belong to the person now. Call tandem_open to start a fresh one.");
 let task;
-try { task = await useTaskSpace(${JSON.stringify(space)}); }
-catch (e) {
-  if (!/NOT_FOUND|not found/i.test(String(e?.error_code || e?.message))) throw e;
-  task = await createTaskSpace(${JSON.stringify(space)});
+if (found && found.ownership !== "user") task = await useTaskSpace(name);
+else {
+  for (let n = 2; all.some((s) => s.name === name); n++) name = ${JSON.stringify(space)} + "-" + n;
+  task = await createTaskSpace(name);
 }
-const out = { ok: true };
+const out = { ok: true, space: name };
 let page;
 try { page = task.page(${JSON.stringify(tab)}); await page.url(); }
 catch {
-  const open = (await task.tabs()).filter((t) => t.label);
-  page = open.length ? task.page(open[0].label) : await task.newPage();
+  try {
+    const open = (await task.tabs()).filter((t) => t.label);
+    page = open.length ? task.page(open[0].label) : await task.newPage();
+  } catch (e) { return stop(why(e)); }
 }
 try {
 ${body}
 } catch (e) {
   out.ok = false;
-  out.error = String(e?.message || e).split(String.fromCharCode(10)).slice(0, 3).join(" ");
+  out.error = why(e);
 }
 try { await page.waitForLoadState("domcontentloaded", { timeout: 8000 }); } catch {}
 out.label = page.label;
 try { out.url = await page.url(); out.title = await page.title(); } catch {}
-${snapshot ? `try { out.snapshot = await page.snapshot({ scope: "full_page" }); } catch (e) { out.snapshot = "(could not read the page: " + String(e?.message || e).split(String.fromCharCode(10))[0] + ")"; }` : ""}
+${snapshot ? `try { out.snapshot = await page.snapshot({ scope: "full_page" }); } catch (e) { out.snapshot = "(could not read the page: " + why(e) + ")"; }` : ""}
 try { out.tabs = (await task.tabs()).filter((t) => t.label).map((t) => t.label + ' "' + (t.title || "").slice(0, 60) + '"'); } catch {}
 console.log("@@STATE " + JSON.stringify(out));
 `;
   return runCli(script).then((r) => {
+    if (r.space) names.set(space, r.space);
     if (r.label) current.set(space, r.label);
     return r;
   });
+}
+
+// Hand the Space to the person and wait until they hand it back.
+const WAIT_MS = 45000; // many clients give up on a call after a minute
+async function askPerson(space, what) {
+  const name = names.get(space) || space;
+  const r = await runCli(`${WHY}
+const name = ${JSON.stringify(name)};
+const found = (await listTaskSpaces()).find((s) => s.name === name);
+if (!found) return stop("There is no Space to hand over. Open the page first, with tandem_open.");
+if (found.ownership === "user") return stop("This Space is finished and belongs to the person already.");
+await ego.useTaskSpace(found.id);
+const mine = async () => !(await ego.takeOverTaskSpace())?.error; // has the agent got control?
+if (await mine()) {
+  const task = await useTaskSpace(name);
+  await ego.setAgentTaskState(${JSON.stringify(what)});
+  await task.handOff();
+}
+for (const end = Date.now() + ${WAIT_MS}; !(await mine());) {
+  if (!(await listTaskSpaces()).some((s) => s.id === found.id && s.ownership !== "user")) return stop("The person closed this Space.");
+  if (Date.now() > end) return console.log("@@STATE " + JSON.stringify({ ok: true, waiting: true }));
+  await new Promise((r) => setTimeout(r, 400));
+}
+const task = await takeOverTaskSpace(name);
+await ego.setAgentTaskState("");
+let label = null;
+try { label = task.userPage()?.label || null; } catch {}
+console.log("@@STATE " + JSON.stringify({ ok: true, label }));`);
+  if (r.ok === false || r.fatal) return pageText(r);
+  if (r.waiting) return "The person still has control. Tell them what you need if you have not, then call tandem_ask_person again to keep waiting.";
+  if (r.label) current.set(space, r.label);
+  return pageText(await step(space, ""), "The person handed the Space back.");
 }
 
 function pageText(r, extra = "") {
@@ -123,7 +183,7 @@ const TOOLS = [
     name: "tandem_open",
     description: "Open a web page in your own Agent Space in the Tandem browser (created on first use). The user can watch it in Tandem's sidebar. Returns the page as an accessibility snapshot: one element per line with [ref=N] numbers to click or fill.",
     inputSchema: { type: "object", properties: { url: { type: "string", description: "Address to open." }, space: SPACE }, required: ["url"] },
-    run: (a, sp) => step(sp, `await page.goto(${JSON.stringify(url(a.url))});`).then((r) => pageText(r)),
+    run: (a, sp) => step(sp, `await page.goto(${JSON.stringify(url(a.url))});`, { fresh: true }).then((r) => pageText(r)),
   },
   {
     name: "tandem_snapshot",
@@ -212,7 +272,7 @@ await page.waitForTimeout(1500);`).then((r) => pageText(r, r.ok === false ? "" :
     name: "tandem_new_tab",
     description: "Open a new tab in your Space and work in it from now on.",
     inputSchema: { type: "object", properties: { url: { type: "string" }, space: SPACE } },
-    run: (a, sp) => step(sp, `page = await task.newPage();\nawait page.goto(${JSON.stringify(url(a.url || "about:blank"))});`).then((r) => pageText(r)),
+    run: (a, sp) => step(sp, `page = await task.newPage();\nawait page.goto(${JSON.stringify(url(a.url || "about:blank"))});`, { fresh: true }).then((r) => pageText(r)),
   },
   {
     name: "tandem_switch_tab",
@@ -221,13 +281,20 @@ await page.waitForTimeout(1500);`).then((r) => pageText(r, r.ok === false ? "" :
     run: (a, sp) => step(sp, `page = task.page(${JSON.stringify(String(a.label))}); await page.url();`).then((r) => pageText(r)),
   },
   {
+    name: "tandem_ask_person",
+    description: "Hand your Space to the person for a step only they can do (sign in, a CAPTCHA, a code, a payment) and wait until they press Hand back. They see `what` above the page. You see nothing of the Space meanwhile. Returns the page they left you on, or says they are not done yet: then call it again to keep waiting.",
+    inputSchema: { type: "object", properties: { what: { type: "string", description: "What you need them to do, in one short sentence." }, space: SPACE }, required: ["what"] },
+    run: (a, sp) => askPerson(sp, String(a.what || "").slice(0, 160)),
+  },
+  {
     name: "tandem_finish",
     description: "Finish with your Space: hand its pages to the user (keep=true, the default) or close it (keep=false). Call this when the task is done.",
     inputSchema: { type: "object", properties: { keep: { type: "boolean" }, space: SPACE } },
     run: async (a, sp) => {
-      const r = await runCli(`const task = await useTaskSpace(${JSON.stringify(sp)});\nawait task.finish({ keep: ${a.keep === false ? "[]" : "(await task.tabs()).filter((t) => t.label).map((t) => t.label)"} });\nconsole.log("@@STATE {}");`);
+      const r = await runCli(`${WHY}\nlet task;\ntry { task = await useTaskSpace(${JSON.stringify(names.get(sp) || sp)}); await task.tabs(); } catch (e) { return stop(why(e)); }\nawait task.finish({ keep: ${a.keep === false ? "[]" : "(await task.tabs()).filter((t) => t.label).map((t) => t.label)"} });\nconsole.log("@@STATE {}");`);
       if (r.ok === false) return `FAILED: ${r.error}`;
       current.delete(sp);
+      if (a.keep === false) names.delete(sp);
       return a.keep === false ? `Closed Space "${sp}".` : `Handed Space "${sp}" to the user; its pages stay open in Tandem.`;
     },
   },
@@ -241,7 +308,7 @@ await page.waitForTimeout(1500);`).then((r) => pageText(r, r.ok === false ? "" :
       const file = path.join(process.env.XDG_RUNTIME_DIR || os.tmpdir(), `tandem-${process.getuid?.() ?? "user"}`, "cdp.json");
       try {
         const { base } = JSON.parse(fs.readFileSync(file, "utf8"));
-        return `${base}${encodeURIComponent(sp)}/\n\nKeep this address private: it gives control of the Space.`;
+        return `${base}${encodeURIComponent(names.get(sp) || sp)}/\n\nKeep this address private: it gives control of the Space.`;
       } catch {
         return "This Tandem version has no CDP endpoint. Update and restart Tandem.";
       }
@@ -267,7 +334,7 @@ async function handle(msg) {
           serverInfo: { name: "tandem", version: VERSION },
           instructions:
             "Browse the web in the Tandem browser. You get your own Agent Space, separate from the user's tabs; start with tandem_open. " +
-            "Pages come back as snapshots where [ref=N] marks elements to click or fill. Never type passwords or payment details and never buy, post, send or delete: ask the user. Call tandem_finish when done.",
+            "Pages come back as snapshots where [ref=N] marks elements to click or fill. Never type passwords or payment details and never buy, post, send or delete: hand those steps to the user with tandem_ask_person. Call tandem_finish when done.",
         },
       });
     }

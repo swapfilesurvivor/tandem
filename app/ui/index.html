@@ -8,7 +8,8 @@
 </head>
 <body>
   <aside id="sidebar">
-    <div class="brand"><img src="../../assets/logo.svg" alt=""><span>Tandem</span></div>
+    <div class="brand"><img src="../../assets/logo.svg" alt=""><span>Tandem</span>
+      <button id="open-report" class="ghost" title="Take a picture of this window and email it">Report a bug</button></div>
     <button class="section-label fold" data-fold="user">Your Spaces <span class="fold-count"></span></button>
     <div class="fold-body" data-fold-body="user">
       <ul id="user-spaces" class="spaces"></ul>
@@ -77,6 +78,7 @@
       <button id="banner-always" hidden>Always allow</button>
       <button id="banner-allow" hidden>Allow</button>
       <button id="banner-deny" class="ghost" hidden>Deny</button>
+      <button id="banner-keep" class="ghost" hidden>Keep it</button>
       <button id="banner-action"></button>
     </div>
   </header>
@@ -125,6 +127,21 @@
         <span class="spacer"></span>
         <button type="button" id="import-close" class="ghost">Close</button>
         <button type="submit" id="import-go">Import</button>
+      </div>
+    </form>
+  </div>
+  <div id="report-dialog" class="dialog" hidden>
+    <form id="report-form">
+      <h3>Report a bug</h3>
+      <canvas id="report-picture"></canvas>
+      <p class="hint">This picture goes with the report. Check that it shows nothing private.</p>
+      <label>What went wrong? <textarea id="report-text" rows="6"></textarea></label>
+      <label>Email it to <input id="report-to" type="email" required spellcheck="false" placeholder="name@example.com"></label>
+      <p class="hint">Opens a message in Gmail with all of this filled in. Nothing is sent until you press Send there.</p>
+      <div class="row">
+        <span class="spacer"></span>
+        <button type="button" id="report-close" class="ghost">Cancel</button>
+        <button type="submit" id="report-go">Write email</button>
       </div>
     </form>
   </div>

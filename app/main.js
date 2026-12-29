@@ -4,9 +4,11 @@ import path from "node:path";
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import { State, EgoError } from "./state.js";
+import { SpaceControl } from "./control.js";
 import { startBridge, askAgent } from "./bridge.js";
 import { listBrowserProfiles, readBrowserCookies, storeCookies, isBrowserRunning } from "./chrome-import.js";
 import { installSkill } from "./skill-install.js";
+import { takeSnap, writeMail } from "./bug-report.js";
 import { spawn } from "node:child_process";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -50,7 +52,29 @@ let topOffset = 88; // reported by the UI
 let win = null; // the user's window
 let state = null;
 const tabs = new Map(); // webContents.id -> Tab
+// White, but not quite opaque: Chromium stops drawing whatever a fully opaque tab covers,
+// and the agent tabs underneath must keep running at full speed.
+const PAPER = "rgba(255, 255, 255, 0.996)";
+// A page without a background of its own is see-through in such a tab. This blank page lies
+// under the shown tab, so the tabs below do not show through it. (A plain View is painted
+// below every page, so it would hide nothing.)
+let sheet = null;
 const permissionWaits = new Map(); // space.id -> [{permission, origin, wc, callbacks}], oldest first (the one shown)
+
+// Who controls each Space. Agents' connections follow it through browserApi.controlChanged.
+const control = new SpaceControl({
+  promptOpen: (space) => permissionWaits.has(space.id),
+  changed: (space) => {
+    if (space.ownership === "user") {
+      space.agentState = "";
+      for (const t of space.tabs) t.openedBy = "user";
+    }
+    state.save();
+    placeViews();
+    browserApi.controlChanged?.(space);
+    pushUi();
+  },
+});
 
 const PERMISSION_KEYS = {
   notifications: "notifications",
@@ -141,10 +165,7 @@ function configureSession(profileId) {
     // Mostly ads ask for this. It must not stop an agent, so the answer is no unless the site is listed.
     if (STORAGE_PERMISSIONS.has(permission) && space.control === "agent") return callback(false);
     // Every prompt goes to the person. In an agent Space it also pauses the agent.
-    if (space.control === "agent") {
-      space.control = "user";
-      space.controlReason = key;
-    }
+    control.pause(space, key);
     const origin = details.requestingUrl || wc.getURL();
     const waits = permissionWaits.get(space.id) || [];
     const same = waits.find((w) => w.wc === wc && w.permission === key && w.origin === origin);
@@ -193,9 +214,7 @@ function createTab(space, url, { openedBy = "user", options, activate = true } =
           disableHtmlFullscreenWindowResize: true, // we decide below
         },
       });
-  // White, but not quite opaque: Chromium stops drawing whatever a fully opaque tab covers,
-  // and the agent tabs underneath must keep running at full speed.
-  view.setBackgroundColor("rgba(255, 255, 255, 0.996)");
+  view.setBackgroundColor(PAPER);
   const tab = new Tab(space, view, openedBy);
   const wc = view.webContents;
   tabs.set(wc.id, tab);
@@ -245,7 +264,7 @@ function createTab(space, url, { openedBy = "user", options, activate = true } =
 
 // alert(), confirm() and "leave this page?".
 function handlePageDialogs(wc, space) {
-  const agentDrives = () => space.ownership === "agent" && space.control === "agent";
+  const agentDrives = () => control.mayAct(space);
   // Electron answers dialogs with a system message box. That blocks an agent, which
   // answers through CDP instead, so its dialogs stay out of the box and close by
   // themselves if nobody answers.
@@ -265,7 +284,7 @@ function handlePageDialogs(wc, space) {
 // prompt(): Electron has none, so page-preload.cjs asks here and waits.
 ipcMain.on("page:prompt", async (e, message, value) => {
   const tab = tabs.get(e.sender.id);
-  const byAgent = tab?.space.ownership === "agent" && tab.space.control === "agent";
+  const byAgent = tab && control.mayAct(tab.space);
   e.returnValue = !tab ? null : byAgent ? await askAgent(tab.targetId, tab.url(), message, value) : await askText(message, value);
 });
 
@@ -334,9 +353,16 @@ function placeViews() {
     }
   }
   if (shown) {
-    if (cv.children.includes(shown.view)) cv.removeChildView(shown.view);
-    cv.addChildView(shown.view); // on top
-    shown.view.setBounds(shown.full ? { x: 0, y: 0, width: w, height: h } : bounds);
+    if (!sheet) {
+      sheet = new WebContentsView();
+      sheet.setBackgroundColor(PAPER);
+      sheet.webContents.loadFile(path.join(here, "ui", "sheet.html"));
+    }
+    for (const view of [sheet, shown.view]) {
+      if (cv.children.includes(view)) cv.removeChildView(view);
+      cv.addChildView(view); // on top
+      view.setBounds(shown.full ? { x: 0, y: 0, width: w, height: h } : bounds);
+    }
   }
 }
 
@@ -391,6 +417,7 @@ function snapshotForUi() {
     sequences: sequencesForUi(),
     storageAllow: state.storageAllow,
     activeSpaceId: state.activeSpaceId,
+    claims: [...control.claims.values()].map((c) => ({ id: c.id, space: c.space.name, who: c.who })),
     profiles: state.listProfiles().profiles,
     spaces: [...state.spaces.values()].map((s) => {
       const wait = permissionWaits.get(s.id)?.[0];
@@ -404,6 +431,8 @@ function snapshotForUi() {
         profileId: s.profileId,
         control: s.control,
         controlReason: s.controlReason,
+        handedOff: Boolean(s.handedOff),
+        borrowed: Boolean(s.borrowed),
         agentState: s.agentState,
         permission: wait ? { permission: wait.permission, origin: wait.origin } : null,
         activeTab: s.activeTab ? s.activeTab.wc.id : null,
@@ -533,23 +562,17 @@ function registerIpc() {
   // The person takes an agent Space over, or hands it back.
   ipcMain.on("ui:takeOver", (_e, id) => {
     const s = state.spaces.get(id);
-    if (s && s.ownership === "agent") {
-      s.control = "user";
-      s.controlReason = "manual_takeover";
-      pushUi();
-    }
+    if (s) control.takeOver(s);
   });
+  ipcMain.on("ui:claim", (_e, { id, allow }) => control.answerClaim(id, allow));
   ipcMain.on("ui:handBack", (_e, id) => {
     const s = state.spaces.get(id);
-    if (s && s.ownership === "agent" && !permissionWaits.has(id)) {
-      s.control = "agent";
-      s.controlReason = null;
+    if (s && control.handBack(s)) {
       // handing back during a Sequence's "You do this" step means the person is done
       const c = chats.get(s.name);
       const f = c?.flow;
       const step = f?.steps.find((st) => st.id === f.current);
       if (c?.proc?.stdin && f?.state === "review" && step?.kind === "you") c.proc.stdin.write("continue\n");
-      pushUi();
     }
   });
   ipcMain.on("ui:permission", (_e, { id, allow, always }) => {
@@ -559,6 +582,21 @@ function registerIpc() {
     settlePermissions(id, (w) => w === wait, allow);
   });
   ipcMain.on("ui:storageAdd", (_e, site) => addStorageSite(site));
+  ipcMain.handle("ui:reportSnap", async () => ({
+    ...(await takeSnap(win, state.spaces.get(state.activeSpaceId)?.activeTab, VERSION)),
+    to: state.reportTo,
+  }));
+  ipcMain.handle("ui:reportMail", (_e, report) => {
+    state.reportTo = report.to;
+    state.save();
+    return writeMail(report, (url) => {
+      const mine = [...state.spaces.values()].filter((s) => s.ownership === "user");
+      const space = mine.find((s) => s.id === state.activeSpaceId) || mine[0] || userCreateSpace("Home", "Default");
+      const tab = createTab(space, url);
+      showSpace(space.id);
+      return tab;
+    });
+  });
   ipcMain.handle("ui:importInfo", () => {
     const profileId = importTargetProfile();
     return { profiles: listBrowserProfiles(), target: state.profiles.find((p) => p.id === profileId)?.name || profileId };
@@ -595,15 +633,13 @@ function settlePermissions(id, pick, allow) {
   for (const w of settled) for (const callback of w.callbacks) callback(Boolean(allow));
   // An agent that a prompt paused goes on once no prompt is left.
   const s = state.spaces.get(id);
-  if (s && s.ownership === "agent" && settled.some((w) => w.permission === s.controlReason)) {
-    s.control = left.length ? "user" : "agent";
-    s.controlReason = left[0]?.permission ?? null;
-  }
+  if (s) control.promptsAnswered(s, settled.map((w) => w.permission), left[0]?.permission);
   pushUi();
 }
 
 function closeSpace(space) {
   if (!space) return;
+  control.forget(space);
   settlePermissions(space.id, () => true, false);
   for (const tab of [...space.tabs]) closeTab(tab);
   state.spaces.delete(space.id);
@@ -911,14 +947,7 @@ function agentStop() {
 
 // ---- Browser API used by the agent bridge -----------------------------------
 
-function requireAgentControl(space) {
-  if (space.ownership !== "agent") {
-    throw new EgoError(`Task space ${space.id} is not claimed by the agent`, "EGO_TASK_SPACE_UNAVAILABLE");
-  }
-  if (space.control !== "agent") {
-    throw new EgoError(space.controlReason || "manual_takeover", "EGO_TASK_SPACE_USER_IN_CONTROL");
-  }
-}
+const requireAgentControl = (space) => control.require(space);
 
 const browserApi = {
   version: VERSION,
@@ -930,6 +959,8 @@ const browserApi = {
     return wc ? tabs.get(wc.id) || null : null;
   },
   requireAgentControl,
+  maySee: (space) => control.maySee(space),
+  controlChanged: null, // set by the bridge
   // Remember who drives a Space (shown in the sidebar). In-app chats name themselves.
   noteClient(id, client) {
     const space = state.spaces.get(id);
@@ -947,51 +978,41 @@ const browserApi = {
     pushUi();
     return state.describeSpace(space);
   },
-  claimTaskSpace(id, name) {
+  // An agent asks for one of the person's Spaces: the sidebar asks them, every time.
+  async claimTaskSpace(id, client, signal) {
     const space = state.getSpace(id);
-    space.ownership = "agent";
-    space.control = "agent";
-    space.controlReason = null;
-    if (name) space.name = name;
-    state.save();
-    placeViews();
-    pushUi();
+    const who = client?.name ? CLIENT_NAMES[client.name] || client.name : "An outside agent";
+    const asked = control.claim(space, who, signal);
+    if (control.claims.has(id) && !win?.isFocused() && Notification.isSupported()) {
+      const n = new Notification({ title: "Tandem", body: `${who} wants to use your Space "${space.name}".` });
+      n.on("click", () => win?.focus());
+      n.show();
+    }
+    await asked;
     return state.describeSpace(space);
   },
   closeTaskSpace(id) {
     const space = state.getSpace(id);
-    closeSpace(space);
-    return `${id} task space closed.`;
+    if (control.mayClose(space)) {
+      closeSpace(space);
+      return `${id} task space closed.`;
+    }
+    for (const tab of space.tabs.filter((t) => t.openedBy === "agent")) closeTab(tab);
+    control.finish(space);
+    return `${id} belongs to the person: it stays open, and only the agent's tabs were closed.`;
   },
   completeTaskSpace(id) {
-    const space = state.getSpace(id);
-    space.ownership = "user";
-    space.control = "user";
-    space.controlReason = null;
-    space.agentState = "";
-    for (const t of space.tabs) t.openedBy = "user";
-    state.save();
-    placeViews();
-    pushUi();
+    control.finish(state.getSpace(id));
     return `${id} task space completed.`;
   },
   handOffTaskSpace(id) {
-    const space = state.getSpace(id);
-    space.control = "user";
-    space.controlReason = "manual_takeover";
-    pushUi();
+    control.handOff(state.getSpace(id));
     return `${id} has been handed off to the user.`;
   },
+  // Control returns only when the person hands it back, so this can only confirm that they did.
   takeOverTaskSpace(id) {
-    const space = state.getSpace(id);
-    if (permissionWaits.has(id)) {
-      throw new EgoError(space.controlReason || "permission_prompt", "EGO_TASK_SPACE_USER_IN_CONTROL");
-    }
-    space.ownership = "agent";
-    space.control = "agent";
-    space.controlReason = null;
-    pushUi();
-    return `${id} has been taken over by the agent.`;
+    control.require(state.getSpace(id), false);
+    return `${id} is under the agent's control.`;
   },
   setAgentTaskState(id, text) {
     const space = state.getSpace(id);

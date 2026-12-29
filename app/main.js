@@ -133,6 +133,8 @@ function configureSession(profileId) {
       ? (details.mediaTypes || []).includes("audio") && !(details.mediaTypes || []).includes("video") ? "microphone" : "camera"
       : permission in PERMISSION_KEYS ? PERMISSION_KEYS[permission] : "permission_prompt";
     if (key === null) return callback(true);
+    // Chrome decides these without asking. A page an agent works in does not get them.
+    if (permission === "screen-wake-lock" || permission === "persistent-storage") return callback(tab?.space.ownership === "user");
     if (STORAGE_PERMISSIONS.has(permission) && storageAllowed(details.requestingUrl || wc.getURL())) return callback(true);
     if (!tab) return callback(false);
     const space = tab.space;

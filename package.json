@@ -10,7 +10,7 @@
   "scripts": {
     "start": "electron .",
     "build:sdk": "node scripts/build-sdk.mjs",
-    "test": "node --test \"test/*.test.mjs\"",
+    "test": "node --test --test-timeout=45000 \"test/*.test.mjs\"",
     "dist": "node scripts/build-sdk.mjs && electron-builder --linux AppImage deb"
   },
   "license": "MIT",

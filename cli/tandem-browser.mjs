@@ -112,9 +112,9 @@ function createEgo(sock) {
           w.reject(e);
         } else w.resolve(msg.value);
       } else if (msg.t === "cdp") {
-        if (onCDP) setImmediate(() => onCDP(msg.msg));
+        setImmediate(() => onCDP?.(msg.msg)); // it may be gone by then: the script can end first
       } else if (msg.t === "cdpError") {
-        if (onCDPError) setImmediate(() => onCDPError(msg.message, msg.code));
+        setImmediate(() => onCDPError?.(msg.message, msg.code));
       }
     }
   });

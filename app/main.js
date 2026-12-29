@@ -307,6 +307,19 @@ function spaceLabel(s) {
   return first ? `${c.agent === "qwen" ? "Qwen" : "Claude"}: ${first.slice(0, 60)}` : null;
 }
 
+// Which agent works in an Agent Space, and how it is connected: {name, via}.
+const CLIENT_NAMES = { "claude-code": "Claude Code", "claude-ai": "Claude app", "cursor-vscode": "Cursor" };
+function spaceAgent(s) {
+  if (s.ownership !== "agent") return null;
+  const c = chats.get(s.name);
+  if (c?.seqId) return { name: sequences.find((q) => q.id === c.seqId)?.agent === "qwen" ? "Qwen" : "Claude", via: "Sequence" };
+  // the chat's own agent: Claude in the chat also comes in through MCP, so this goes first
+  if (c?.proc || c?.started) return { name: c.agent === "qwen" ? "Qwen" : "Claude", via: "in-app chat" };
+  if (!s.client) return null;
+  const { name, via } = s.client;
+  return { name: CLIENT_NAMES[name] || name || (via === "MCP" ? "Agent" : "Outside agent"), via };
+}
+
 function snapshotForUi() {
   return {
     chat: chatView(),
@@ -320,6 +333,7 @@ function snapshotForUi() {
         id: s.id,
         name: s.name,
         label: spaceLabel(s),
+        agent: spaceAgent(s),
         ownership: s.ownership,
         createdBy: s.createdBy,
         profileId: s.profileId,
@@ -851,6 +865,14 @@ const browserApi = {
     return wc ? tabs.get(wc.id) || null : null;
   },
   requireAgentControl,
+  // Remember who drives a Space (shown in the sidebar). In-app chats name themselves.
+  noteClient(id, client) {
+    const space = state.spaces.get(id);
+    if (!space || !client || chats.get(space.name)?.proc) return;
+    if (space.client?.via === client.via && space.client?.name === client.name) return;
+    space.client = client;
+    pushUi();
+  },
   createTaskSpace(name, profileId) {
     const space = state.createSpace({ name, profileId, createdBy: "agent" });
     state.save();

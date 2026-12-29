@@ -38,6 +38,9 @@ button.icon:disabled { opacity: .35; cursor: default; background: none; }
 .spaces .meta { display: flex; flex-direction: column; min-width: 0; flex: 1; }
 .spaces .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .spaces .sub { color: var(--muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.spaces .who { display: flex; align-items: center; gap: 5px; margin-top: 2px; font-size: 11px; white-space: nowrap; overflow: hidden; }
+.spaces .who-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+.spaces .who-via { background: var(--agent-soft); border-radius: 4px; padding: 0 5px; flex: none; }
 .spaces .close { visibility: hidden; border: none; background: none; padding: 0 4px; color: var(--muted); }
 .spaces li:hover .close { visibility: visible; }
 #new-seq { width: 100%; text-align: left; margin-top: 4px; color: var(--muted); }

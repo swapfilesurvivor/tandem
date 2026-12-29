@@ -223,7 +223,7 @@ async function runScript() {
   process.env.EGO_BROWSER_AGENT_WORKSPACE ||= path.join(root, "skill", "tandem-browser");
   globalThis.ego = createEgo(sock);
   // The harness keys its Page ledger by the browser's pid (see build-sdk.mjs).
-  const hello = await globalThis.ego.__call("hello", []);
+  const hello = await globalThis.ego.__call("hello", [{ via: process.env.TANDEM_CLIENT_VIA || "script", name: process.env.TANDEM_CLIENT_NAME || "" }]);
   if (hello?.pid) process.env.TANDEM_BROWSER_PID = String(hello.pid);
   const sdk = await import(pathToFileURL(SDK).href);
   let code = 1;

@@ -108,6 +108,7 @@ export async function startCdpServer(api, wsUrl, dir) {
         on() {},
       };
       const conn = new Connection(adapter, api, wsUrl);
+      conn.client = { via: "CDP", name: "" };
       client.on("message", (data) => conn.onCdp({ space: spaceId, msg: data.toString() }));
       client.on("close", () => conn.ws?.close());
       client.on("error", () => conn.ws?.close());
@@ -129,6 +130,7 @@ class Connection {
     this.conn = conn;
     this.api = api;
     this.wsUrl = wsUrl;
+    this.client = null; // {via: "MCP" | "CDP" | "script", name}: who is on the other end
     this.ws = null;
     this.wsQueue = [];
     this.sessions = new Map(); // sessionId -> targetId of the page that owns it
@@ -189,6 +191,7 @@ class Connection {
     const state = api.state;
     switch (method) {
       case "hello":
+        if (args[0]) this.client = { via: ["MCP", "script"].includes(args[0].via) ? args[0].via : "script", name: String(args[0].name || "").slice(0, 40) };
         return { pid: process.pid, version: api.version };
       case "getBrowserVersion":
         return { currentVersion: api.version, updateAvailable: false };
@@ -199,16 +202,19 @@ class Connection {
       case "createTaskSpace": {
         const r = api.createTaskSpace(args[0], args[1]);
         this.spaces.add(r.id);
+        api.noteClient(r.id, this.client);
         return r;
       }
       case "claimTaskSpace": {
         const r = api.claimTaskSpace(args[0], args[1]);
         this.spaces.add(r.id);
+        api.noteClient(r.id, this.client);
         return r;
       }
     }
     const space = this.requireSpace(spaceId);
     this.spaces.add(space.id);
+    api.noteClient(space.id, this.client);
     switch (method) {
       case "createTab":
         return api.createTab(space.id, args[0]);
@@ -291,6 +297,7 @@ class Connection {
       return this.cdpError(e.message, e.error_code || "EGO_CDP_SEND_FAILED");
     }
     this.spaces.add(space.id);
+    this.api.noteClient(space.id, this.client);
     let msg;
     try {
       msg = JSON.parse(raw);

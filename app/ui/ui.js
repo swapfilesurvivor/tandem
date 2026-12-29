@@ -50,6 +50,12 @@ function renderSpaces() {
       let sub = `${s.tabs.length} tab${s.tabs.length === 1 ? "" : "s"}`;
       if (own === "agent") sub = s.permission ? "Needs you" : s.control === "user" ? "Paused, you have control" : s.agentState || "Agent working";
       meta.append(el("span", "sub", sub));
+      if (s.agent) {
+        const who = el("span", "who");
+        who.append(el("span", "who-name", s.agent.name), el("span", "who-via", s.agent.via));
+        who.title = `${s.agent.name}, connected through ${s.agent.via}`;
+        meta.append(who);
+      }
       li.append(meta);
       const x = el("button", "close", "×");
       x.title = "Close Space";
@@ -151,13 +157,13 @@ function renderBanner() {
   } else if (s.control === "agent") {
     b.hidden = false;
     b.className = "";
-    $("banner-text").textContent = `Agent is working here${s.agentState ? ": " + s.agentState : ""}`;
+    $("banner-text").textContent = `${s.agent ? `${s.agent.name} (${s.agent.via})` : "Agent"} is working here${s.agentState ? ": " + s.agentState : ""}`;
     action.textContent = "Take over";
     action.onclick = () => api.send("ui:takeOver", s.id);
   } else {
     b.hidden = false;
     b.className = "user";
-    $("banner-text").textContent = "You have control. The agent is paused in this Space.";
+    $("banner-text").textContent = `You have control. ${s.agent ? `${s.agent.name} (${s.agent.via})` : "The agent"} is paused in this Space.`;
     action.textContent = "Hand back to agent";
     action.onclick = () => api.send("ui:handBack", s.id);
   }
@@ -191,7 +197,9 @@ function renderChat() {
   log.textContent = "";
   if (!c.messages.length) {
     log.append(el("p", "hint", c.target
-      ? "This agent's chat starts here."
+      ? targetSpace?.agent && targetSpace.agent.via !== "in-app chat"
+        ? `${targetSpace.agent.name} works here through ${targetSpace.agent.via}, so its messages are in that app. Type below to ask Tandem's own ${label} to work in this Space.`
+        : "This agent's chat starts here."
       : "Type a task. The agent you pick below opens its own Agent Space, works there, and answers here. You can watch it and take over any time. For a job with several steps, make a Sequence."));
   }
   for (const m of c.messages) {

@@ -19,13 +19,13 @@ const CLI = process.env.TANDEM_BROWSER || path.join(here, "..", "cli", "tandem-b
 const VERSION = JSON.parse(fs.readFileSync(path.join(here, "..", "package.json"), "utf8")).version;
 const DEFAULT_SPACE = process.env.TANDEM_MCP_SPACE || `mcp-${new Date().toISOString().slice(11, 19).replace(/:/g, "")}`;
 const current = new Map(); // space name -> tab label the client is working in
-const opened = new Set(); // spaces this server created or claimed
+let client = ""; // the app that connected (Claude Code, Cursor...), shown in Tandem's sidebar
 
 // ---- tandem-browser --------------------------------------------------------------
 function runCli(script) {
   return new Promise((resolve) => {
     const isJs = CLI.endsWith(".mjs");
-    const env = { ...process.env, ELECTRON_RUN_AS_NODE: "1" };
+    const env = { ...process.env, ELECTRON_RUN_AS_NODE: "1", TANDEM_CLIENT_VIA: "MCP", TANDEM_CLIENT_NAME: client };
     const child = spawn(isJs ? process.execPath : CLI, isJs ? [CLI, "nodejs"] : ["nodejs"], { stdio: ["pipe", "pipe", "pipe"], env });
     let stdout = "";
     let stderr = "";
@@ -75,7 +75,6 @@ console.log("@@STATE " + JSON.stringify(out));
 `;
   return runCli(script).then((r) => {
     if (r.label) current.set(space, r.label);
-    if (r.ok !== false || r.label) opened.add(space);
     return r;
   });
 }
@@ -229,7 +228,6 @@ await page.waitForTimeout(1500);`).then((r) => pageText(r, r.ok === false ? "" :
       const r = await runCli(`const task = await useTaskSpace(${JSON.stringify(sp)});\nawait task.finish({ keep: ${a.keep === false ? "[]" : "(await task.tabs()).filter((t) => t.label).map((t) => t.label)"} });\nconsole.log("@@STATE {}");`);
       if (r.ok === false) return `FAILED: ${r.error}`;
       current.delete(sp);
-      opened.delete(sp);
       return a.keep === false ? `Closed Space "${sp}".` : `Handed Space "${sp}" to the user; its pages stay open in Tandem.`;
     },
   },
@@ -260,6 +258,7 @@ async function handle(msg) {
   if (id === undefined) return; // notifications: initialized, cancelled
   try {
     if (method === "initialize") {
+      client = String(params.clientInfo?.title || params.clientInfo?.name || "");
       return send({
         id,
         result: {

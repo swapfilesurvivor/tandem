@@ -70,3 +70,21 @@ test("the sidebar says which agent works in a Space and how it is connected", as
   assert.match(await ui(`document.getElementById("agent-spaces").innerText`), /Claude Code\s*MCP/);
   if (process.env.TANDEM_TEST_SHOT) fs.writeFileSync(process.env.TANDEM_TEST_SHOT, await uiShot());
 });
+
+test("your own tabs: prompt() shows a box, and fullscreen fills the window", async () => {
+  await ui(`api.send("ui:showSpace", S.spaces.find((s) => s.name === "Home").id)`);
+  await ui(`api.send("ui:navigate", "${site}/yours")`);
+  const page = await attach("/yours");
+  await until("the page", () => page("document.readyState === 'complete'"));
+  const answer = page("prompt('Your name?', 'Ada')");
+  const box = await attach("data:text/html");
+  assert.equal(await until("the question", () => box("m.textContent")), "Your name?");
+  await until("the suggested answer", () => box("v.value === 'Ada'"));
+  await box("v.value = 'Grace'; document.forms[0].requestSubmit()").catch(() => {});
+  assert.equal(await answer, "Grace");
+  const before = await page("innerWidth");
+  await page("document.documentElement.requestFullscreen()");
+  assert.ok(await until("a wider page", () => page(`innerWidth >= ${before} + 300`)));
+  await page("document.exitFullscreen()");
+  assert.ok(await until("the old size", () => page(`innerWidth === ${before}`)));
+});

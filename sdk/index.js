@@ -14600,6 +14600,21 @@ async function browserFetch(url, options = {}) {
   })()`);
 }
 
+// Tandem: paste without the system clipboard, which belongs to the person working next
+// to the agent. Pages get a normal paste event; true means it is fully handled.
+const TANDEM_PASTE = String(({ text, html }) => {
+    let doc = document;
+    while (doc.activeElement?.contentDocument) doc = doc.activeElement.contentDocument;
+    let el = doc.activeElement || doc.body;
+    while (el.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
+    const W = doc.defaultView;
+    const data = new W.DataTransfer();
+    data.setData("text/plain", text);
+    if (html) data.setData("text/html", html);
+    const e = new W.ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true, composed: true });
+    if (!el.dispatchEvent(e)) return true;
+    return Boolean(html && el.isContentEditable && doc.execCommand("insertHTML", false, html));
+});
 class ClipboardRestoreError extends Error {
     code = "EGO_CLIPBOARD_RESTORE_FAILED";
     pasteCompleted = true;
@@ -17142,7 +17157,11 @@ class PageKeyboardController {
     }
     async paste(content) {
         assertClipboardContent(content);
-        return this.#runObserved((sessionId) => this.#services.withTemporaryClipboardText(content, () => this.pressInSession(sessionId, "ControlOrMeta+V")));
+        return this.#runObserved(async (sessionId) => {
+            const c = typeof content === "string" ? { text: content } : content;
+            const r = await this.#services.cdp("Runtime.evaluate", { expression: `(${TANDEM_PASTE})(${JSON.stringify(c)})`, returnByValue: true }, sessionId);
+            if (!r.result?.value) await this.#insertText(sessionId, c.text);
+        });
     }
     async insertText(text) {
         assertText(text, "page.keyboard.insertText");

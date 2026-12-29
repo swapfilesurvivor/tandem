@@ -1,0 +1,5 @@
+return this.#runObserved(async (sessionId) => {
+            const c = typeof content === "string" ? { text: content } : content;
+            const r = await this.#services.cdp("Runtime.evaluate", { expression: `(${TANDEM_PASTE})(${JSON.stringify(c)})`, returnByValue: true }, sessionId);
+            if (!r.result?.value) await this.#insertText(sessionId, c.text);
+        });

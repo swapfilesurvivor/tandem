@@ -1,0 +1,15 @@
+// Tandem: paste without the system clipboard, which belongs to the person working next
+// to the agent. Pages get a normal paste event; true means it is fully handled.
+const TANDEM_PASTE = String(({ text, html }) => {
+    let doc = document;
+    while (doc.activeElement?.contentDocument) doc = doc.activeElement.contentDocument;
+    let el = doc.activeElement || doc.body;
+    while (el.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
+    const W = doc.defaultView;
+    const data = new W.DataTransfer();
+    data.setData("text/plain", text);
+    if (html) data.setData("text/html", html);
+    const e = new W.ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true, composed: true });
+    if (!el.dispatchEvent(e)) return true;
+    return Boolean(html && el.isContentEditable && doc.execCommand("insertHTML", false, html));
+});

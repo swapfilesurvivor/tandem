@@ -18,13 +18,18 @@ if (!fs.existsSync(path.join(out, "index.js"))) {
 const sdk = path.join(root, "sdk");
 fs.rmSync(sdk, { recursive: true, force: true });
 fs.mkdirSync(sdk, { recursive: true });
-// One patch: the Page ledger is keyed by the parent process, which inside ego
+// Patch 1: the Page ledger is keyed by the parent process, which inside ego
 // is the browser. tandem-browser runs from a shell, so it passes the browser's
 // pid in TANDEM_BROWSER_PID instead.
 let bundle = fs.readFileSync(path.join(out, "index.js"), "utf8");
 const before = /function runtimeInstanceId\(parentPid = process\.ppid\)/;
 if (!before.test(bundle)) throw new Error("build-sdk: runtimeInstanceId signature changed; update the patch");
 bundle = bundle.replace(before, "function runtimeInstanceId(parentPid = Number(process.env.TANDEM_BROWSER_PID) || process.ppid)");
+// Patch 2: paste works on Linux, through a paste event instead of the system clipboard.
+const paste = `return this.#runObserved((sessionId) => this.#services.withTemporaryClipboardText(content, () => this.pressInSession(sessionId, "ControlOrMeta+V")));`;
+if (!bundle.includes(paste)) throw new Error("build-sdk: keyboard.paste changed; update the patch");
+bundle = bundle.replace(paste, () => fs.readFileSync(path.join(root, "scripts", "paste-call.txt"), "utf8").trim());
+bundle = bundle.replace("class ClipboardRestoreError", (m) => fs.readFileSync(path.join(root, "scripts", "paste.txt"), "utf8") + m);
 fs.writeFileSync(path.join(sdk, "index.js"), bundle);
 fs.copyFileSync(path.join(ego, "LICENSE"), path.join(sdk, "LICENSE-ego-browser"));
 

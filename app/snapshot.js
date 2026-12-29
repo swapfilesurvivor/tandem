@@ -52,19 +52,49 @@ async function ensureDebugger(wc) {
       throw new EgoError(`Cannot inspect page: ${e.message}`, "EGO_WEB_CONTENTS_UNAVAILABLE");
     }
   }
-  return (method, params = {}) => wc.debugger.sendCommand(method, params);
+  return (method, params = {}, session) => wc.debugger.sendCommand(method, params, session);
 }
 
-function collectFrames(tree, out = []) {
-  out.push({ id: tree.frame.id, parentId: tree.frame.parentId });
-  for (const c of tree.childFrames || []) collectFrames(c, out);
+// Frames from other sites run in their own process, each with its own CDP session.
+const childSessions = new WeakMap(); // wc -> Map(frameId -> sessionId)
+async function otherSiteFrames(wc, send) {
+  let found = childSessions.get(wc);
+  if (!found) {
+    childSessions.set(wc, (found = new Map()));
+    wc.debugger.on("message", (_e, method, params) => {
+      if (method === "Target.attachedToTarget" && params.targetInfo.type === "iframe") found.set(params.targetInfo.targetId, params.sessionId);
+      if (method === "Target.detachedFromTarget") for (const [f, s] of found) if (s === params.sessionId) found.delete(f);
+    });
+    wc.debugger.on("detach", () => childSessions.delete(wc));
+  }
+  const watch = { autoAttach: true, waitForDebuggerOnStart: false, flatten: true };
+  await send("Target.setAutoAttach", watch).catch(() => {});
+  // Frames inside those frames: ask each new session in turn.
+  const asked = new Set();
+  for (let more = true; more; ) {
+    more = false;
+    for (const s of [...found.values()]) {
+      if (asked.has(s)) continue;
+      asked.add(s);
+      more = true;
+      await send("Target.setAutoAttach", watch, s).catch(() => {});
+    }
+  }
+  return found;
+}
+
+function collectFrames(tree, session, out = []) {
+  out.push({ id: tree.frame.id, session });
+  for (const c of tree.childFrames || []) collectFrames(c, session, out);
   return out;
 }
 
-// backendNodeId -> {attrs, bounds} from one DOMSnapshot call.
-function layoutIndex(snap) {
+// Node numbers are only unique within one session, so lookups use both.
+const keyOf = (session, bid) => `${session || ""}:${bid}`;
+
+// key -> {attrs, bounds} from one DOMSnapshot call.
+function layoutIndex(snap, session, map) {
   const strings = snap.strings;
-  const map = new Map();
   for (const doc of snap.documents) {
     const n = doc.nodes;
     const attrsFor = (i) => {
@@ -88,7 +118,7 @@ function layoutIndex(snap) {
       }
     });
     (n.backendNodeId || []).forEach((bid, i) => {
-      map.set(bid, { attrs: attrsFor(i), bounds: boundsByNode.get(i) || null, nodeName: strings[n.nodeName?.[i]] });
+      map.set(keyOf(session, bid), { attrs: attrsFor(i), bounds: boundsByNode.get(i) || null, nodeName: strings[n.nodeName?.[i]] });
     });
   }
   return map;
@@ -103,38 +133,52 @@ export async function takeSnapshot(wc, options = {}) {
 
   const { frameTree } = await send("Page.getFrameTree");
   const frames = collectFrames(frameTree);
+  const sessions = [undefined];
+  for (const [, session] of await otherSiteFrames(wc, send)) {
+    try {
+      frames.push(...collectFrames((await send("Page.getFrameTree", {}, session)).frameTree, session));
+      sessions.push(session);
+    } catch {} // the frame went away meanwhile
+  }
+  const rootIds = new Set([frameTree.frame.id]);
+  for (const f of frames) if (f.session && !rootIds.has(f.session)) { rootIds.add(f.session); f.top = true; }
   const mainFrameId = frameTree.frame.id;
 
-  // Accessibility trees: main frame plus every same-process child frame.
+  // Accessibility trees: the main frame plus every child frame.
   const trees = new Map(); // frameId -> {nodes: Map, root}
   for (const f of frames) {
     try {
-      const { nodes } = await send("Accessibility.getFullAXTree", f.id === mainFrameId ? {} : { frameId: f.id });
+      const { nodes } = await send("Accessibility.getFullAXTree", f.id === mainFrameId || f.top ? {} : { frameId: f.id }, f.session);
       const byId = new Map(nodes.map((nd) => [nd.nodeId, nd]));
       const root = nodes.find((nd) => !nd.parentId || !byId.has(nd.parentId));
-      if (root) trees.set(f.id, { nodes: byId, root, list: nodes });
+      if (root) trees.set(f.id, { nodes: byId, root, list: nodes, session: f.session });
     } catch {
-      // out-of-process frame: not reachable from this session (v1 limitation)
+      // the frame went away meanwhile
     }
   }
   if (!trees.has(mainFrameId)) throw new EgoError("Page has no accessibility tree yet", "EGO_SNAPSHOT_FAILED");
 
   // Where child frames hang in their parent: the iframe element's backend node.
-  const frameOwner = new Map(); // backendNodeId of <iframe> -> frameId
+  const frameOwner = new Map(); // key of the <iframe> element -> frameId
   for (const f of frames) {
     if (f.id === mainFrameId || !trees.has(f.id)) continue;
-    try {
-      const { backendNodeId } = await send("DOM.getFrameOwner", { frameId: f.id });
-      frameOwner.set(backendNodeId, f.id);
-    } catch {}
+    // The element is in the frame's own session, or for a session's top frame in another.
+    for (const s of f.top ? sessions.filter((x) => x !== f.session) : [f.session]) {
+      try {
+        const { backendNodeId } = await send("DOM.getFrameOwner", { frameId: f.id }, s);
+        frameOwner.set(keyOf(s, backendNodeId), f.id);
+        break;
+      } catch {}
+    }
   }
 
-  let layout = new Map();
+  const layout = new Map();
   let viewport = null;
-  try {
-    const snap = await send("DOMSnapshot.captureSnapshot", { computedStyles: [] });
-    layout = layoutIndex(snap);
-  } catch {}
+  for (const s of sessions) {
+    try {
+      layoutIndex(await send("DOMSnapshot.captureSnapshot", { computedStyles: [] }, s), s, layout);
+    } catch {}
+  }
   if (scope === "only_within_viewport") {
     const m = await send("Page.getLayoutMetrics");
     const v = m.cssVisualViewport || m.visualViewport;
@@ -157,9 +201,9 @@ export async function takeSnapshot(wc, options = {}) {
     if (info.nodeName === "A" && info.attrs.href) hrefCount.set(info.attrs.href, (hrefCount.get(info.attrs.href) || 0) + 1);
   }
 
-  const inViewport = (bid) => {
-    if (!viewport) return true;
-    const b = layout.get(bid)?.bounds;
+  const inViewport = (session, bid) => {
+    if (!viewport || session) return true; // positions in other-site frames are relative to the frame
+    const b = layout.get(keyOf(session, bid))?.bounds;
     if (!b) return false;
     return b[0] < viewport.x + viewport.w && b[0] + b[2] > viewport.x && b[1] < viewport.y + viewport.h && b[1] + b[3] > viewport.y && (b[2] > 0 || b[3] > 0);
   };
@@ -168,7 +212,7 @@ export async function takeSnapshot(wc, options = {}) {
   let nextRef = 1;
 
   function locatorFor(role, name, bid) {
-    const info = layout.get(bid);
+    const info = layout.get(keyOf(undefined, bid));
     const id = info?.attrs?.id;
     if (id && idCount.get(id) === 1 && /^[A-Za-z][\w-]*$/.test(id)) return `css:#${id}`;
     if (name && roleNameCount.get(role + "\u0000" + name) === 1 && !/[\]\n]/.test(name)) {
@@ -190,9 +234,10 @@ export async function takeSnapshot(wc, options = {}) {
     const bid = nd.backendDOMNodeId;
 
     let children = [];
-    const isFrameHost = bid != null && frameOwner.has(bid);
+    const hostKey = keyOf(tree.session, bid);
+    const isFrameHost = bid != null && frameOwner.has(hostKey);
     if (isFrameHost) {
-      const childFrame = frameOwner.get(bid);
+      const childFrame = frameOwner.get(hostKey);
       const ct = trees.get(childFrame);
       for (const c of (ct.root.childIds || []).map((id) => ct.nodes.get(id)).filter(Boolean)) {
         children.push(...build(childFrame, c, name));
@@ -204,7 +249,7 @@ export async function takeSnapshot(wc, options = {}) {
     if (role === "root" && frameId !== mainFrameId) return children;
 
     const interactive = INTERACTIVE.has(role) || (prop(nd, "editable") && role !== "root" && role !== "container");
-    const visible = role === "root" || inViewport(bid);
+    const visible = role === "root" || inViewport(tree.session, bid);
 
     if (role === "text") {
       if (!name || !visible) return [];

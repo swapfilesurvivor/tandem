@@ -110,8 +110,8 @@ export async function startCdpServer(api, wsUrl, dir) {
       const conn = new Connection(adapter, api, wsUrl);
       conn.client = { via: "CDP", name: "" };
       client.on("message", (data) => conn.onCdp({ space: spaceId, msg: data.toString() }));
-      client.on("close", () => conn.ws?.close());
-      client.on("error", () => conn.ws?.close());
+      client.on("close", () => conn.close());
+      client.on("error", () => conn.close());
     });
   });
   const port = Number(process.env.TANDEM_CDP_PORT) || 0;
@@ -123,6 +123,29 @@ export async function startCdpServer(api, wsUrl, dir) {
   const file = path.join(dir, "cdp.json");
   fs.writeFileSync(file, JSON.stringify(info), { mode: 0o600 });
   return { ...info, file, server };
+}
+
+// Answer a page's prompt() through the agent connected to it. Chromium knows nothing
+// of this dialog, so the bridge plays its CDP part: an opening event, an answer, a closing event.
+const connections = new Set();
+export function askAgent(targetId, url, message, defaultPrompt) {
+  const asked = [...connections].filter((c) => c.pageSessionsOf(targetId).length);
+  if (!asked.length) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => finish(null), 30000);
+    const finish = (text) => {
+      clearTimeout(timer);
+      for (const c of asked) {
+        c.prompts.delete(targetId);
+        c.pageEvent(targetId, "Page.javascriptDialogClosed", { result: text !== null, userInput: text ?? "" });
+      }
+      resolve(text);
+    };
+    for (const c of asked) {
+      c.prompts.set(targetId, finish);
+      c.pageEvent(targetId, "Page.javascriptDialogOpening", { url, message, type: "prompt", hasBrowserHandler: false, defaultPrompt });
+    }
+  });
 }
 
 class Connection {
@@ -137,6 +160,8 @@ class Connection {
     this.pending = new Map(); // CDP id -> {method, params, space}
     this.spaces = new Set(); // task spaces this connection has driven
     this.announced = new Set(); // targetIds this client has been told about
+    this.prompts = new Map(); // targetId -> answer(text | null) for an open prompt()
+    connections.add(this);
     let buf = "";
     conn.setEncoding("utf8");
     conn.on("data", (chunk) => {
@@ -148,8 +173,22 @@ class Connection {
         if (line.trim()) this.onLine(line);
       }
     });
-    conn.on("close", () => this.ws?.close());
-    conn.on("error", () => this.ws?.close());
+    conn.on("close", () => this.close());
+    conn.on("error", () => this.close());
+  }
+
+  close() {
+    connections.delete(this);
+    for (const answer of [...this.prompts.values()]) answer(null);
+    this.ws?.close();
+  }
+
+  pageSessionsOf(targetId) {
+    return [...(this.pageSessions || [])].filter(([s, t]) => t === targetId && this.sessions.has(s)).map(([s]) => s);
+  }
+
+  pageEvent(targetId, method, params) {
+    for (const sessionId of this.pageSessionsOf(targetId)) this.send({ t: "cdp", msg: JSON.stringify({ method, params, sessionId }) });
   }
 
   send(obj) {
@@ -309,6 +348,10 @@ class Connection {
     if (msg.sessionId) {
       const owner = this.sessions.get(msg.sessionId);
       if (!owner || !this.ownsTarget(owner)) return this.reply(msg, null, "Session with given id not found.");
+      if (method === "Page.handleJavaScriptDialog" && this.prompts.has(owner)) {
+        this.reply(msg, {});
+        return this.prompts.get(owner)(params.accept ? params.promptText ?? "" : null);
+      }
       if (method.startsWith("Input.")) this.api.wakeTab?.(this.api.tabForTarget(owner));
       if (method === "Input.dispatchMouseEvent" && (params.type === "mouseMoved" || params.type === "mousePressed")) {
         // Draw the agent's cursor where it points (page sessions only, not frames).

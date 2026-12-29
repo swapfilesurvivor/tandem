@@ -1,10 +1,10 @@
 // Tandem: a Linux browser where you and your AI agents browse side by side.
-import { app, BrowserWindow, WebContentsView, ipcMain, session, webContents, Menu, shell, Notification } from "electron";
+import { app, BrowserWindow, WebContentsView, ipcMain, session, webContents, Menu, dialog, shell, Notification } from "electron";
 import path from "node:path";
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import { State, EgoError } from "./state.js";
-import { startBridge } from "./bridge.js";
+import { startBridge, askAgent } from "./bridge.js";
 import { listBrowserProfiles, readBrowserCookies, storeCookies, isBrowserRunning } from "./chrome-import.js";
 import { installSkill } from "./skill-install.js";
 import { spawn } from "node:child_process";
@@ -32,6 +32,8 @@ const VERSION = JSON.parse(fs.readFileSync(path.join(here, "..", "package.json")
 app.setName("Tandem");
 app.commandLine.appendSwitch("remote-debugging-port", "0");
 app.commandLine.appendSwitch("remote-debugging-address", "127.0.0.1");
+// Chromium drops keys and clicks sent before a page's first paint; a fast agent would lose them.
+app.commandLine.appendSwitch("allow-pre-commit-input");
 // Look like plain Chrome, so sites do not refuse sign-in to an "embedded" browser.
 const chromeUA = `Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${process.versions.chrome} Safari/537.36`;
 app.userAgentFallback = chromeUA;
@@ -58,6 +60,8 @@ const PERMISSION_KEYS = {
   midiSysex: "midi",
   "clipboard-read": "clipboard",
   "clipboard-sanitized-write": null, // harmless, allowed
+  fullscreen: null, // handled in createTab
+  pointerLock: null, // games; Esc always frees the mouse, as in Chrome
   "window-management": "window_management",
   "local-fonts": "local_fonts",
   "storage-access": "storage_access",
@@ -127,7 +131,7 @@ function configureSession(profileId) {
     const tab = tabs.get(wc.id);
     const key = permission === "media"
       ? (details.mediaTypes || []).includes("audio") && !(details.mediaTypes || []).includes("video") ? "microphone" : "camera"
-      : PERMISSION_KEYS[permission] ?? "permission_prompt";
+      : permission in PERMISSION_KEYS ? PERMISSION_KEYS[permission] : "permission_prompt";
     if (key === null) return callback(true);
     if (STORAGE_PERMISSIONS.has(permission) && storageAllowed(details.requestingUrl || wc.getURL())) return callback(true);
     if (!tab) return callback(false);
@@ -181,9 +185,13 @@ function createTab(space, url, { openedBy = "user", options, activate = true } =
           sandbox: true,
           contextIsolation: true,
           backgroundThrottling: false,
+          preload: path.join(here, "page-preload.cjs"),
+          disableHtmlFullscreenWindowResize: true, // we decide below
         },
       });
-  view.setBackgroundColor("#ffffff");
+  // White, but not quite opaque: Chromium stops drawing whatever a fully opaque tab covers,
+  // and the agent tabs underneath must keep running at full speed.
+  view.setBackgroundColor("rgba(255, 255, 255, 0.996)");
   const tab = new Tab(space, view, openedBy);
   const wc = view.webContents;
   tabs.set(wc.id, tab);
@@ -213,12 +221,65 @@ function createTab(space, url, { openedBy = "user", options, activate = true } =
     removeTab(tab);
   });
   wc.on("before-input-event", (_e, input) => handleShortcut(input));
+  handlePageDialogs(wc, space);
+  // Your page fills the screen. An agent's page only thinks so: your screen stays yours.
+  const fullScreen = (on) => {
+    if (space.ownership !== "user") return;
+    tab.full = on;
+    win.setFullScreen(on);
+    placeViews();
+  };
+  wc.on("enter-html-full-screen", () => fullScreen(true));
+  wc.on("leave-html-full-screen", () => fullScreen(false));
 
   if (url) wc.loadURL(url).catch(() => {});
   if (activate || !space.activeTab) setActiveTab(space, tab);
   else placeViews();
   pushUi();
   return tab;
+}
+
+// alert(), confirm() and "leave this page?".
+function handlePageDialogs(wc, space) {
+  const agentDrives = () => space.ownership === "agent" && space.control === "agent";
+  // Electron answers dialogs with a system message box. That blocks an agent, which
+  // answers through CDP instead, so its dialogs stay out of the box and close by
+  // themselves if nobody answers.
+  const builtIn = wc.listeners("-run-dialog");
+  wc.removeAllListeners("-run-dialog");
+  wc.on("-run-dialog", (info, done) => {
+    if (agentDrives()) return void setTimeout(() => done(false, ""), 30000);
+    for (const f of builtIn) f.call(wc, info, done);
+  });
+  wc.on("will-prevent-unload", (e) => {
+    // Without an answer here Electron silently stays on the page. preventDefault means leave.
+    const leave = agentDrives() || dialog.showMessageBoxSync(win, { type: "question", message: "Leave this page?", detail: "Changes you made may not be saved.", buttons: ["Leave", "Stay"], defaultId: 1, cancelId: 1 }) === 0;
+    if (leave) e.preventDefault();
+  });
+}
+
+// prompt(): Electron has none, so page-preload.cjs asks here and waits.
+ipcMain.on("page:prompt", async (e, message, value) => {
+  const tab = tabs.get(e.sender.id);
+  const byAgent = tab?.space.ownership === "agent" && tab.space.control === "agent";
+  e.returnValue = !tab ? null : byAgent ? await askAgent(tab.targetId, tab.url(), message, value) : await askText(message, value);
+});
+
+// prompt() for the person. Resolves to the text, or null on cancel.
+function askText(message, value = "") {
+  return new Promise((resolve) => {
+    const w = new BrowserWindow({ parent: win, modal: true, width: 440, height: 210, resizable: false, minimizable: false, title: "Tandem", autoHideMenuBar: true, webPreferences: { sandbox: true } });
+    let answer = null;
+    w.webContents.on("page-title-updated", (_e, title) => {
+      if (title.startsWith("=")) answer = title.slice(1);
+      if (title.startsWith("=") || title === "cancel") w.close();
+    });
+    w.on("closed", () => resolve(answer));
+    const page = `<meta charset="utf-8"><title>Tandem</title><style>body{font:14px system-ui;margin:20px;display:grid;gap:14px}p{margin:0;max-height:60px;overflow:auto;white-space:pre-wrap}input{font:inherit;padding:8px}div{text-align:right}</style>
+<p id="m"></p><form style="display:grid;gap:14px"><input id="v" autofocus><div><button type="button" id="c">Cancel</button> <button>OK</button></div></form>`;
+    w.loadURL("data:text/html;charset=utf-8," + encodeURIComponent(page)).then(() =>
+      w.webContents.executeJavaScript(`m.textContent=${JSON.stringify(String(message))};v.value=${JSON.stringify(String(value ?? ""))};v.select();c.onclick=()=>document.title="cancel";onkeydown=e=>{if(e.key==="Escape")document.title="cancel"};document.forms[0].onsubmit=e=>{e.preventDefault();document.title="="+v.value};0`)).catch(() => w.close());
+  });
 }
 
 function removeTab(tab) {
@@ -259,9 +320,9 @@ function placeViews() {
     const behind = tab.space.ownership === "agent";
     const attached = cv.children.includes(tab.view);
     if (behind) {
-      // Agent tabs that are not shown sit under the shown tab. Chromium gives a
-      // covered view no frames, so the bridge repaints it before each input
-      // event (wakeTab); otherwise the input would wait forever.
+      // Agent tabs that are not shown sit under the shown tab and keep drawing (see
+      // the background color in createTab). The bridge also repaints a tab before
+      // each input event (wakeTab), so input never waits for a frame.
       if (!attached) cv.addChildView(tab.view, 0);
       tab.view.setBounds(bounds);
     } else if (attached) {
@@ -271,7 +332,7 @@ function placeViews() {
   if (shown) {
     if (cv.children.includes(shown.view)) cv.removeChildView(shown.view);
     cv.addChildView(shown.view); // on top
-    shown.view.setBounds(bounds);
+    shown.view.setBounds(shown.full ? { x: 0, y: 0, width: w, height: h } : bounds);
   }
 }
 

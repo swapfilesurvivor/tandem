@@ -138,6 +138,8 @@ function configureSession(profileId) {
     if (STORAGE_PERMISSIONS.has(permission) && storageAllowed(details.requestingUrl || wc.getURL())) return callback(true);
     if (!tab) return callback(false);
     const space = tab.space;
+    // Mostly ads ask for this. It must not stop an agent, so the answer is no unless the site is listed.
+    if (STORAGE_PERMISSIONS.has(permission) && space.control === "agent") return callback(false);
     // Every prompt goes to the person. In an agent Space it also pauses the agent.
     if (space.control === "agent") {
       space.control = "user";

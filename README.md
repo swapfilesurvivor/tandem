@@ -197,6 +197,8 @@ another page and wants to keep you signed in. Click **Always allow** on the
 prompt, or add sites under **Site storage** in the sidebar, and they get it
 without asking from then on. An entry covers its subdomains (`google.com`
 covers `accounts.google.com`). The list is saved in Tandem's settings.
+While an agent is driving, sites that are not on the list are refused without
+asking, so an ad cannot stop its work.
 
 ## How it works
 

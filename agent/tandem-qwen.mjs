@@ -142,6 +142,16 @@ function runCli(script) {
   });
 }
 
+// ---- recording (off unless TANDEM_RECORD names a folder) ---------------------------
+// One private file per task, one line per step: the page, the action and whether it worked.
+// Keep the files of tasks that went well and they can train a model. Nothing is uploaded.
+const recordFile = process.env.TANDEM_RECORD && path.join(process.env.TANDEM_RECORD, `${new Date().toISOString().slice(0, 19).replace(/:/g, "-")}-${goal.replace(/[^a-z0-9]+/gi, "-").slice(0, 50)}.jsonl`);
+function record(state, action, result) {
+  if (!recordFile) return;
+  fs.mkdirSync(path.dirname(recordFile), { recursive: true, mode: 0o700 });
+  fs.appendFileSync(recordFile, JSON.stringify({ j: space, act: `own: ${goal}`, goal, url: state.url, title: state.title, snapshot: state.snapshot, action, ok: result.ok, error: result.error }) + "\n", { mode: 0o600 });
+}
+
 // ---- the model -------------------------------------------------------------------
 const SYSTEM = `You control a web browser to reach the user's goal. Each turn you get the
 current page as an accessibility snapshot of the WHOLE page (not only what is on screen, so
@@ -546,6 +556,7 @@ Reply with one JSON action.`;
     }
     if (a.action === "done" || a.action === "ask") {
       const text = a.answer || a.question || "";
+      record(state, a, { ok: true });
       say(a.action, text);
       await finish();
       return 0;
@@ -570,7 +581,9 @@ Reply with one JSON action.`;
     const before = state.url;
     const from = current;
     const oldElems = elementNames(state.snapshot);
+    const seen = state;
     state = await round(body, { follow: a.action !== "new_tab" && a.action !== "switch_tab" });
+    record(seen, a, state);
     if (state.ok && !state.newTab && state.url === before) {
       const now = elementNames(state.snapshot);
       const fresh = [...now].filter(([k]) => !oldElems.has(k)).map(([, v]) => v);

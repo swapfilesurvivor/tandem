@@ -377,6 +377,9 @@ node agent/tandem-qwen.mjs "How many books about space does the city library hav
 | `--continue` | | Keep working in `--space` from its current page. |
 | `--context` | | Earlier chat to take into account |
 | `--no-plan` | | Skip the research-and-plan stage. |
+
+Set `TANDEM_RECORD=FOLDER` to keep a private record of each task, one JSON line per step: the page, the action and
+whether it worked. It is off by default, nothing is uploaded, and the files hold the text of the pages visited.
 | `--no-finish` | | Leave the Space with the agent for follow-ups. |
 | `--close` | | Close the Space at the end instead of handing it to you. |
 | `--json` | | Print events as JSON lines. |

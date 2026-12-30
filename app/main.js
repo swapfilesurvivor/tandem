@@ -149,6 +149,9 @@ function removeStorageSite(site) {
 }
 
 const STORAGE_PERMISSIONS = new Set(["storage-access", "top-level-storage-access"]);
+// Pages and ads ask for these by themselves, often as soon as they open. That must not stop an
+// agent, so while one works the answer is no.
+const NO_FOR_AGENTS = new Set([...STORAGE_PERMISSIONS, "geolocation", "notifications"]);
 
 function partitionFor(profileId) {
   return "persist:profile-" + profileId.replace(/[^A-Za-z0-9_-]/g, "_");
@@ -176,9 +179,8 @@ function configureSession(profileId) {
     if (STORAGE_PERMISSIONS.has(permission) && storageAllowed(details.requestingUrl || wc.getURL())) return callback(true);
     if (!tab) return callback(false);
     const space = tab.space;
-    // Mostly ads ask for this. It must not stop an agent, so the answer is no unless the site is listed.
-    if (STORAGE_PERMISSIONS.has(permission) && space.control === "agent") return callback(false);
-    // Every prompt goes to the person. In an agent Space it also pauses the agent.
+    if (NO_FOR_AGENTS.has(permission) && space.control === "agent") return callback(false);
+    // Every other prompt goes to the person. In an agent Space it also pauses the agent.
     control.pause(space, key);
     const origin = details.requestingUrl || wc.getURL();
     const waits = permissionWaits.get(space.id) || [];

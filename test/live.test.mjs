@@ -44,6 +44,16 @@ test("every permission prompt of a page gets an answer", async () => {
   await until("prompts of a left page to go", async () => (await prompt()) === null);
 });
 
+test("a page that asks for location or notifications gets a no from an agent's Space and does not stop the agent", async () => {
+  await mcp.call("tandem_open", { url: `${site}/asks-agent`, space: "asked" });
+  const page = await attach("/asks-agent");
+  await until("the page", () => page("typeof ask === 'function'"));
+  await page("ask()");
+  assert.deepEqual(await until("both answers", async () => { const g = await page("window.got"); return g.geo && g.notif && g; }), { geo: "code 1", notif: "denied" });
+  assert.equal((await state()).spaces.find((s) => s.name === "asked").control, "agent");
+  assert.match(await mcp.call("tandem_snapshot", { space: "asked" }), /asks-agent/);
+});
+
 test("the sidebar says which agent works in a Space and how it is connected", async () => {
   const agent = async (name) => (await state()).spaces.find((s) => s.name === name)?.agent;
   await mcp.call("tandem_open", { url: `${site}/who`, space: "via-mcp" });

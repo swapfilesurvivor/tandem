@@ -274,8 +274,9 @@ Tandem (Electron/Chromium) <── bridge: task spaces, snapshots, filtered CDP
 
 - Agents only reach Spaces they created. To use one of yours they have to ask,
   every time, and they can never close it.
-- Any permission prompt (camera, location, ...) in an agent Space pauses the
-  agent and asks you.
+- While an agent works, pages that ask for your location, notifications or
+  storage access get a no (storage: unless you listed the site). Any other
+  permission prompt (camera, microphone, ...) pauses the agent and asks you.
 - While you have control of a Space, agents see nothing of it and every command
   fails. Only your Hand back lets them in again.
 - Nothing listens on the network: the bridge is a user-only Unix socket. The

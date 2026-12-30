@@ -129,3 +129,31 @@ test("your own tabs: prompt() shows a box, and fullscreen fills the window", asy
   await page("document.exitFullscreen()");
   assert.ok(await until("the old size", () => page(`innerWidth === ${before}`)));
 });
+
+test("the agent's cursor is drawn where it clicks, whatever the page does to its body, and above dialogs", async () => {
+  await mcp.call("tandem_open", { url: `${site}/cursor` });
+  const page = await attach("/cursor");
+  // a body that is scaled and transformed, as careers sites and dialogs do it, with the button far down
+  await page(`document.body.style.cssText = 'zoom:1.3;height:3000px;transform:translateZ(0)';
+    document.getElementById('b').style.cssText = 'position:absolute;top:1800px;left:20px;width:150px;height:40px'`);
+  const ref = (await mcp.call("tandem_snapshot", { full: true })).match(/button "B" \[ref=(\d+)/)[1];
+  await mcp.call("tandem_click", { ref: Number(ref) });
+  const want = await page(`(() => { const r = document.getElementById('b').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()`);
+
+  const target = (await (await fetch(`http://127.0.0.1:${debugPort}/json/list`)).json()).find((x) => x.url.includes("/cursor"));
+  const ws = new WebSocket(target.webSocketDebuggerUrl);
+  await new Promise((r, j) => ws.once("open", r).once("error", j));
+  let n = 0;
+  const cdp = (method, params = {}) => new Promise((resolve) => {
+    const id = ++n;
+    ws.on("message", function on(d) { const m = JSON.parse(d); if (m.id === id) { ws.off("message", on); resolve(m.result); } });
+    ws.send(JSON.stringify({ id, method, params }));
+  });
+  const find = (node, name) => node.nodeName === name ? node : [...(node.shadowRoots || []), ...(node.children || [])].map((c) => find(c, name)).find(Boolean);
+  const { root: doc } = await cdp("DOM.getDocument", { depth: -1, pierce: true });
+  const drawing = find(doc, "svg"); // in the cursor's closed shadow root: the page has no other
+  const [x, y] = (await cdp("DOM.getBoxModel", { backendNodeId: drawing.backendNodeId })).model.content;
+  ws.close();
+  assert.ok(Math.abs(x + 2 - want[0]) < 1.5 && Math.abs(y + 2 - want[1]) < 1.5, `tip at ${[x + 2, y + 2]}, clicked at ${want}`);
+  assert.equal(await page(`document.getElementById('__tandem_agent_cursor').matches(':popover-open')`), true);
+});

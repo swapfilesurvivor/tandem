@@ -1171,6 +1171,11 @@ const browserApi = {
 // The agent's own cursor: drawn inside the agent's tab, never the person's
 // mouse. pointer-events:none keeps it out of hit tests; aria-hidden keeps it
 // out of snapshots.
+// It hangs off <html>, so a page that transforms or zooms its <body> can't move
+// it, and its own box says where the page put it, which is corrected for.
+// It glides to where it is moving, and jumps there for a press: the click must
+// not take effect while the cursor is still on its way.
+// It is a popover, shown again at each press, so it is drawn above dialogs too.
 function cursorScript(x, y, press) {
   return `(() => {
     let host = document.getElementById('__tandem_agent_cursor');
@@ -1178,16 +1183,22 @@ function cursorScript(x, y, press) {
       host = document.createElement('div');
       host.id = '__tandem_agent_cursor';
       host.setAttribute('aria-hidden', 'true');
-      host.style.cssText = 'position:fixed;left:0;top:0;width:0;height:0;z-index:2147483647;pointer-events:none;'
-        + 'transition:transform .35s cubic-bezier(.3,.7,.2,1);will-change:transform';
+      host.popover = 'manual';
+      host.style.cssText = 'position:fixed;left:0;top:0;width:100px;height:100px;margin:0;border:0;padding:0;background:transparent;overflow:visible;z-index:2147483647;pointer-events:none';
       const root = host.attachShadow({ mode: 'closed' });
-      root.innerHTML = '<svg width="22" height="26" viewBox="0 0 22 26" style="filter:drop-shadow(0 1px 2px rgba(0,0,0,.35))">'
+      // the drawing's tip is at (2,2): the margin puts it exactly on the point
+      root.innerHTML = '<div class="c" style="position:absolute;left:0;top:0;width:0;height:0;will-change:transform">'
+        + '<svg width="22" height="26" viewBox="0 0 22 26" style="position:absolute;left:-2px;top:-2px;filter:drop-shadow(0 1px 2px rgba(0,0,0,.35))">'
         + '<path d="M2 2 L2 21 L7.5 16 L11 24 L14.5 22.5 L11 14.8 L18.5 14.8 Z" fill="#e0702f" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/></svg>'
-        + '<span class="r" style="position:absolute;left:-14px;top:-14px;width:28px;height:28px;border-radius:50%;border:2px solid #e0702f;opacity:0"></span>';
+        + '<span class="r" style="position:absolute;left:-14px;top:-14px;width:28px;height:28px;box-sizing:border-box;border-radius:50%;border:2px solid #e0702f;opacity:0"></span></div>';
       host.__ring = root.querySelector('.r');
-      (document.body || document.documentElement).appendChild(host);
+      host.__cursor = root.querySelector('.c');
+      document.documentElement.appendChild(host);
     }
-    host.style.transform = 'translate(${Math.round(x)}px, ${Math.round(y)}px)';
+    try { if (${press ? "true" : "false"}) host.hidePopover(); host.showPopover(); } catch {} // already shown, or not in the page
+    const box = host.getBoundingClientRect(), scale = box.width / 100 || 1;
+    host.__cursor.style.transition = ${press ? "'none'" : "'transform .35s cubic-bezier(.3,.7,.2,1)'"};
+    host.__cursor.style.transform = 'translate(' + (${Number(x)} - box.x) / scale + 'px, ' + (${Number(y)} - box.y) / scale + 'px)';
     if (${press ? "true" : "false"}) {
       const r = host.__ring;
       r.animate([{ transform: 'scale(.3)', opacity: 1 }, { transform: 'scale(1.4)', opacity: 0 }], { duration: 500, easing: 'ease-out' });

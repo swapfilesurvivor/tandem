@@ -19,6 +19,7 @@
         <button id="open-import" class="ghost" title="Import logins from another browser">⇩ Logins</button>
         <button id="open-signin" class="ghost" title="Sites where agents may sign in without asking you">✓ Auto sign-in</button>
         <button id="open-passwords" class="ghost" title="Your saved passwords, and which agents may sign in with them">⚿ Passwords</button>
+        <button id="open-permissions" class="ghost" title="What sites may use without asking: location, notifications, camera…">◉ Permissions</button>
       </div>
     </div>
     <button class="section-label fold" data-fold="agent">Agent Spaces <span class="fold-count"></span></button>
@@ -81,6 +82,7 @@
       <button id="banner-always" hidden>Always allow</button>
       <button id="banner-allow" hidden>Allow</button>
       <button id="banner-deny" class="ghost" hidden>Deny</button>
+      <button id="banner-never" class="ghost" hidden>Always block</button>
       <button id="banner-keep" class="ghost" hidden>Keep it</button>
       <button id="banner-action"></button>
     </div>
@@ -115,6 +117,23 @@
       <div class="row">
         <span class="spacer"></span>
         <button type="button" id="storage-close" class="ghost">Done</button>
+      </div>
+    </form>
+  </div>
+  <div id="permissions-dialog" class="dialog" hidden>
+    <form id="permissions-form">
+      <h3>Site permissions</h3>
+      <p class="hint">What these sites may use without asking, also while an agent works there. Every other site asks you, except that pages an agent works in get a no for location and notifications. An entry covers its subdomains. Only you change this list.</p>
+      <ul id="permissions-list" class="site-list"></ul>
+      <div class="row">
+        <input id="permissions-site" placeholder="e.g. example.com" spellcheck="false">
+        <select id="permissions-what"></select>
+        <select id="permissions-decision"><option value="allow">Always allow</option><option value="block">Always block</option></select>
+        <button type="submit">Add</button>
+      </div>
+      <div class="row">
+        <span class="spacer"></span>
+        <button type="button" id="permissions-close" class="ghost">Done</button>
       </div>
     </form>
   </div>

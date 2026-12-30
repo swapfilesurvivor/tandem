@@ -54,6 +54,45 @@ test("a page that asks for location or notifications gets a no from an agent's S
   assert.match(await mcp.call("tandem_snapshot", { space: "asked" }), /asks-agent/);
 });
 
+test("Always allow and Always block are remembered for a site, also in an agent Space", async () => {
+  const answer = (allow) => ui(`api.send("ui:permission", { id: S.activeSpaceId, allow: ${allow}, always: true })`);
+  const saved = () => JSON.parse(fs.readFileSync(path.join(env.XDG_CONFIG_HOME, "Tandem", "state.json"), "utf8")).sitePermissions;
+  await ui(`api.send("ui:navigate", "${site}/perm2")`);
+  const page = await attach("/perm2");
+  await until("the page", () => page("typeof ask === 'function'"));
+  await page("ask()");
+  assert.equal(await until("the location prompt", prompt), "location");
+  await answer(true);
+  await until("the notification prompt", async () => (await prompt()) === "notifications");
+  await answer(false);
+  await until("both answers", async () => { const g = await page("window.got"); return g.geo && g.notif === "denied"; });
+  assert.deepEqual(await until("it to be saved", () => saved()?.["127.0.0.1"]?.notifications && saved()), { "127.0.0.1": { location: "allow", notifications: "block" } });
+  assert.equal(await page(`navigator.permissions.query({ name: "geolocation" }).then((p) => p.state)`), "granted");
+
+  await mcp.call("tandem_open", { url: `${site}/perm3`, space: "decided" });
+  const there = await attach("/perm3");
+  await until("the agent's page", () => there("typeof ask === 'function'"));
+  await there("ask()");
+  const got = await until("answers without a prompt", async () => { const g = await there("window.got"); return g.geo && g.notif && g; });
+  assert.notEqual(got.geo, "code 1"); // 1 is "denied"; without a location service it can still be 2, "unavailable"
+  assert.equal(got.notif, "denied");
+  assert.equal((await state()).spaces.find((s) => s.name === "decided").permission, null);
+  assert.doesNotMatch(await mcp.call("tandem_snapshot", { space: "decided" }), /FAILED|permission prompt/);
+  await mcp.call("tandem_finish", { space: "decided", keep: false });
+
+  await ui(`api.send("ui:sitePermission", { site: "127.0.0.1", permission: "location", decision: "ask" })`);
+  await ui(`api.send("ui:sitePermission", { site: "127.0.0.1", permission: "notifications", decision: "ask" })`);
+  await until("an empty list", () => Object.keys(saved()).length === 0);
+  await ui(`api.send("ui:showSpace", S.spaces.find((s) => s.name === "Home").id)`);
+  await ui(`api.send("ui:navigate", "${site}/perm4")`);
+  const again = await attach("/perm4");
+  await until("the page", () => again("typeof ask === 'function'"));
+  await again("ask()");
+  await until("it asks again", prompt);
+  await ui(`api.send("ui:navigate", "${site}/elsewhere")`);
+  await until("the prompt to go", async () => (await prompt()) === null);
+});
+
 test("the sidebar says which agent works in a Space and how it is connected", async () => {
   const agent = async (name) => (await state()).spaces.find((s) => s.name === name)?.agent;
   await mcp.call("tandem_open", { url: `${site}/who`, space: "via-mcp" });

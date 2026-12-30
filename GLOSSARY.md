@@ -52,6 +52,10 @@ _Avoid_: Complete, hand off
 The **Person**'s permission, per site, for **Agents** to press sign-in buttons there and use an account that is already signed in. It never covers passwords, codes or CAPTCHAs.
 _Avoid_: Auto approve, auto login
 
+**Site permission**:
+The **Person**'s lasting answer for one site about location, notifications, camera, microphone and the like: Always allow or Always block. It holds in every **Space**.
+_Avoid_: Permission rule, whitelist
+
 **Saved password**:
 A username and password the **Person** keeps in Tandem for one site. The **Person** picks who may sign in with it: only they, all **Agents**, or chosen ones. An **Agent** signs in with it but is never shown it.
 _Avoid_: Credential, login (that is an imported cookie)

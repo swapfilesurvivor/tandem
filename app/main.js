@@ -153,6 +153,40 @@ const STORAGE_PERMISSIONS = new Set(["storage-access", "top-level-storage-access
 // agent, so while one works the answer is no.
 const NO_FOR_AGENTS = new Set([...STORAGE_PERMISSIONS, "geolocation", "notifications"]);
 
+// ---- Site permissions --------------------------------------------------------------
+// "Always allow" or "Always block", per site and permission. Anything else asks. An entry covers
+// the site and its subdomains, and the closest one wins. Only the person changes these, from the
+// window: a page an agent works in follows them too, so it isn't left waiting.
+const REMEMBERED = new Set(["location", "notifications", "camera", "microphone", "clipboard", "midi", "window_management", "local_fonts"]);
+
+// "allow" when the person allows all of `keys` there, "block" when they block one, otherwise undefined (ask).
+function decided(url, keys) {
+  const one = (key) => {
+    for (let h = siteOf(url); h; h = h.includes(".") ? h.slice(h.indexOf(".") + 1) : "") {
+      const d = Object.hasOwn(state.sitePermissions, h) ? state.sitePermissions[h][key] : undefined;
+      if (d) return d;
+    }
+  };
+  const all = keys.map(one);
+  return all.includes("block") ? "block" : all.length && all.every((d) => d === "allow") ? "allow" : undefined;
+}
+
+// decision: "allow", "block", or anything else to ask again.
+function setSitePermission(input, key, decision) {
+  const site = siteOf(input);
+  if (!site || !REMEMBERED.has(key)) return;
+  const mine = { ...state.sitePermissions[site] };
+  if (decision === "allow" || decision === "block") mine[key] = decision;
+  else delete mine[key];
+  if (Object.keys(mine).length) state.sitePermissions[site] = mine;
+  else delete state.sitePermissions[site];
+  state.save();
+  // answer the waiting prompts that are decided now
+  for (const id of [...permissionWaits.keys()])
+    for (const d of ["allow", "block"]) settlePermissions(id, (w) => decided(w.origin, w.keys) === d, d === "allow");
+  pushUi();
+}
+
 function partitionFor(profileId) {
   return "persist:profile-" + profileId.replace(/[^A-Za-z0-9_-]/g, "_");
 }
@@ -170,28 +204,35 @@ function configureSession(profileId) {
   ses.setUserAgent(chromeUA);
   ses.setPermissionRequestHandler((wc, permission, callback, details) => {
     const tab = tabs.get(wc.id);
-    const key = permission === "media"
-      ? (details.mediaTypes || []).includes("audio") && !(details.mediaTypes || []).includes("video") ? "microphone" : "camera"
+    // A page may ask for camera and microphone at once: both have to be allowed.
+    const media = permission === "media" ? (details.mediaTypes || []).map((t) => (t === "audio" ? "microphone" : "camera")).sort() : [];
+    const key = permission === "media" ? media[0] || "camera"
       : permission in PERMISSION_KEYS ? PERMISSION_KEYS[permission] : "permission_prompt";
     if (key === null) return callback(true);
+    const keys = media.length ? media : [key];
+    const origin = details.requestingUrl || wc.getURL();
     // Chrome decides these without asking. A page an agent works in does not get them.
     if (permission === "screen-wake-lock" || permission === "persistent-storage") return callback(tab?.space.ownership === "user");
     if (STORAGE_PERMISSIONS.has(permission) && storageAllowed(details.requestingUrl || wc.getURL())) return callback(true);
+    const known = decided(origin, keys);
+    if (known) return callback(known === "allow");
     if (!tab) return callback(false);
     const space = tab.space;
     if (NO_FOR_AGENTS.has(permission) && space.control === "agent") return callback(false);
     // Every other prompt goes to the person. In an agent Space it also pauses the agent.
     control.pause(space, key);
-    const origin = details.requestingUrl || wc.getURL();
     const waits = permissionWaits.get(space.id) || [];
-    const same = waits.find((w) => w.wc === wc && w.permission === key && w.origin === origin);
+    const same = waits.find((w) => w.wc === wc && w.keys.join() === keys.join() && w.origin === origin);
     if (same) same.callbacks.push(callback);
-    else permissionWaits.set(space.id, [...waits, { permission: key, origin, wc, callbacks: [callback] }]);
+    else permissionWaits.set(space.id, [...waits, { permission: key, keys, origin, wc, callbacks: [callback] }]);
     pushUi();
   });
-  // Silent checks (document.hasStorageAccess and friends) follow the same list.
-  ses.setPermissionCheckHandler((wc, permission, requestingOrigin) => {
+  // Silent checks (document.hasStorageAccess, permissions.query and friends) follow the same lists.
+  ses.setPermissionCheckHandler((wc, permission, requestingOrigin, details) => {
     if (STORAGE_PERMISSIONS.has(permission)) return storageAllowed(requestingOrigin) || null;
+    const key = permission === "media" ? { audio: "microphone", video: "camera" }[details?.mediaType] : PERMISSION_KEYS[permission];
+    const known = key ? decided(requestingOrigin, [key]) : undefined;
+    if (known) return known === "allow";
     return null; // Chromium's default
   });
   return ses;
@@ -435,6 +476,7 @@ function snapshotForUi() {
     sequences: sequencesForUi(),
     storageAllow: state.storageAllow,
     signInAllow: state.signInAllow,
+    sitePermissions: state.sitePermissions,
     passwords: passwords.view(),
     activeSpaceId: state.activeSpaceId,
     claims: [...control.claims.values()].map((c) => ({ id: c.id, space: c.space.name, who: c.who })),
@@ -454,7 +496,7 @@ function snapshotForUi() {
         handedOff: Boolean(s.handedOff),
         borrowed: Boolean(s.borrowed),
         agentState: s.agentState,
-        permission: wait ? { permission: wait.permission, origin: wait.origin } : null,
+        permission: wait ? { permission: wait.permission, keys: wait.keys, origin: wait.origin, rememberable: Boolean(siteOf(wait.origin)) && wait.keys.every((k) => REMEMBERED.has(k)) } : null,
         activeTab: s.activeTab ? s.activeTab.wc.id : null,
         canFill: passwords.canFill(s.activeTab),
         offer: s.activeTab?.offer ? { id: s.activeTab.offer.id, kind: s.activeTab.offer.kind, site: s.activeTab.offer.site, user: s.activeTab.offer.user } : null,
@@ -606,8 +648,10 @@ function registerIpc() {
     const wait = permissionWaits.get(id)?.[0];
     if (!wait) return;
     if (always && allow && wait.permission === "storage_access") addStorageSite(wait.origin); // also answers it
+    else if (always) for (const key of wait.keys) setSitePermission(wait.origin, key, allow ? "allow" : "block");
     settlePermissions(id, (w) => w === wait, allow);
   });
+  ipcMain.on("ui:sitePermission", (_e, { site, permission, decision }) => setSitePermission(site, permission, decision));
   ipcMain.on("ui:storageAdd", (_e, site) => addStorageSite(site));
   ipcMain.handle("ui:reportSnap", async () => ({
     ...(await takeSnap(win, state.spaces.get(state.activeSpaceId)?.activeTab, VERSION)),

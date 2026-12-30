@@ -22,6 +22,7 @@ export class State extends EventEmitter {
     this.activeSpaceId = null; // the Space the user is looking at
     this.storageAllow = []; // sites that get storage access without a prompt
     this.signInAllow = []; // sites where agents may press "Sign in with ..." (Auto sign-in)
+    this.sitePermissions = {}; // site -> {permission: "allow" | "block"}: what the person decided, so it isn't asked again
     this.reportTo = ""; // who gets bug reports; kept on this computer only
     this.load();
   }
@@ -35,6 +36,10 @@ export class State extends EventEmitter {
       if (Array.isArray(data.signInAllow)) this.signInAllow = data.signInAllow.filter((h) => typeof h === "string");
       if (typeof data.reportTo === "string") this.reportTo = data.reportTo;
       if (Array.isArray(data.storageAllow)) this.storageAllow = data.storageAllow.filter((h) => typeof h === "string");
+      for (const [site, decided] of Object.entries(data.sitePermissions || {})) {
+        const good = Object.entries(decided || {}).filter(([, d]) => d === "allow" || d === "block");
+        if (good.length) this.sitePermissions[site] = Object.fromEntries(good);
+      }
       this.saved = data.spaces || [];
     } catch {
       this.saved = [];
@@ -58,6 +63,7 @@ export class State extends EventEmitter {
       nextSpaceId: this.nextSpaceId,
       storageAllow: this.storageAllow,
       signInAllow: this.signInAllow,
+      sitePermissions: this.sitePermissions,
       reportTo: this.reportTo,
       spaces,
     };

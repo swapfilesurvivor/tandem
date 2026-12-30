@@ -143,7 +143,7 @@ function renderBanner() {
   const s = activeSpace();
   const b = $("banner");
   const action = $("banner-action");
-  $("banner-allow").hidden = $("banner-deny").hidden = $("banner-always").hidden = $("banner-keep").hidden = true;
+  $("banner-allow").hidden = $("banner-deny").hidden = $("banner-always").hidden = $("banner-never").hidden = $("banner-keep").hidden = true;
   $("banner-deny").textContent = "Deny";
   $("banner-allow").textContent = s?.offer && !s.permission && !S.claims?.[0] ? "Save" : "Allow";
   $("fill-password").hidden = !s?.canFill;
@@ -175,12 +175,15 @@ function renderBanner() {
   } else if (s.permission) {
     b.hidden = false;
     b.className = "user";
-    $("banner-text").textContent = `${REASONS[s.permission.permission] || REASONS.permission_prompt} (${host(s.permission.origin)})` + (s.ownership === "agent" ? ". The agent waits for your answer." : "");
+    const asked = s.permission.keys?.length > 1 ? "This site wants your camera and microphone" : REASONS[s.permission.permission] || REASONS.permission_prompt;
+    $("banner-text").textContent = `${asked} (${host(s.permission.origin)})` + (s.ownership === "agent" ? ". The agent waits for your answer." : "");
     $("banner-allow").hidden = $("banner-deny").hidden = false;
     $("banner-allow").onclick = () => api.send("ui:permission", { id: s.id, allow: true });
     $("banner-deny").onclick = () => api.send("ui:permission", { id: s.id, allow: false });
     $("banner-always").onclick = () => api.send("ui:permission", { id: s.id, allow: true, always: true });
-    $("banner-always").hidden = s.permission.permission !== "storage_access";
+    $("banner-always").hidden = !s.permission.rememberable && s.permission.permission !== "storage_access";
+    $("banner-never").onclick = () => api.send("ui:permission", { id: s.id, allow: false, always: true });
+    $("banner-never").hidden = !s.permission.rememberable;
     action.hidden = true;
   } else if (s.control === "agent") {
     b.hidden = false;
@@ -250,6 +253,7 @@ function render(state) {
   renderChat();
   renderStorage();
   renderSignIn();
+  renderPermissions();
   renderPasswords();
   renderSequences();
 }
@@ -270,6 +274,50 @@ function renderSites(list, sites, remove) {
 }
 const renderStorage = () => renderSites($("storage-list"), S.storageAllow || [], (site) => api.send("ui:storageRemove", site));
 const renderSignIn = () => renderSites($("signin-list"), S.signInAllow || [], (site) => api.send("ui:signIn", { site, allow: false }));
+// Site permissions: one row per site and permission.
+const PERMISSION_NAMES = { location: "Location", notifications: "Notifications", camera: "Camera", microphone: "Microphone", clipboard: "Read clipboard", midi: "MIDI devices", window_management: "Manage windows", local_fonts: "Local fonts" };
+$("permissions-what").append(...Object.entries(PERMISSION_NAMES).map(([key, name]) => Object.assign(el("option", "", name), { value: key })));
+const setPermission = (site, permission, decision) => api.send("ui:sitePermission", { site, permission, decision });
+let shownPermissions = "";
+function renderPermissions() {
+  const all = JSON.stringify(S.sitePermissions || {});
+  if (all === shownPermissions && $("permissions-list").children.length) return; // an open menu stays open
+  shownPermissions = all;
+  const list = $("permissions-list");
+  list.textContent = "";
+  const rows = Object.entries(S.sitePermissions || {}).sort().flatMap(([site, decided]) => Object.entries(decided).sort().map(([key, d]) => [site, key, d]));
+  if (!rows.length) list.append(el("li", "empty", "Nothing decided yet. Press Always allow or Always block when a site asks."));
+  for (const [site, key, decision] of rows) {
+    const li = el("li");
+    const name = el("span", "", site);
+    name.append(el("small", "", PERMISSION_NAMES[key] || key));
+    const pick = el("select");
+    for (const [value, text] of [["allow", "Always allow"], ["block", "Always block"], ["ask", "Ask (remove)"]]) pick.append(Object.assign(el("option", "", text), { value }));
+    pick.value = decision;
+    pick.onchange = () => setPermission(site, key, pick.value);
+    li.append(name, pick);
+    list.append(li);
+  }
+}
+$("open-permissions").onclick = () => {
+  renderPermissions();
+  try { $("permissions-site").value = new URL($("url").value).hostname.replace(/^www\./, ""); } catch { $("permissions-site").value = ""; }
+  $("permissions-dialog").hidden = false;
+  api.send("ui:top", window.innerHeight);
+  $("permissions-site").select();
+};
+function closePermissions() {
+  $("permissions-dialog").hidden = true;
+  renderBanner();
+}
+$("permissions-close").onclick = closePermissions;
+$("permissions-form").onsubmit = (e) => {
+  e.preventDefault();
+  const site = $("permissions-site").value.trim();
+  if (site) setPermission(site, $("permissions-what").value, $("permissions-decision").value);
+  $("permissions-site").value = "";
+};
+
 $("open-storage").onclick = () => {
   renderStorage();
   $("storage-dialog").hidden = false;
@@ -760,6 +808,7 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && !$("dialog").hidden) closeDialog();
   if (e.key === "Escape" && !$("storage-dialog").hidden) closeStorage();
   if (e.key === "Escape" && !$("signin-dialog").hidden) closeSignIn();
+  if (e.key === "Escape" && !$("permissions-dialog").hidden) closePermissions();
   if (e.key === "Escape" && !$("password-dialog").hidden) closePasswords();
   if (e.key === "Escape" && !$("import-dialog").hidden) closeImport();
   if (e.key === "Escape" && !$("report-dialog").hidden) closeReport();

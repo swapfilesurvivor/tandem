@@ -239,6 +239,20 @@ typed there, so only let agents you trust sign in.
 These checks cover the MCP tools and the built-in agents. A script or a CDP
 client acts directly on the page.
 
+## Site permissions
+
+When a site asks for your location, notifications, camera, microphone and the like,
+press **Always allow** or **Always block** and it isn't asked again, in your Spaces
+or in an agent's. While an agent works, location and notifications get a no by
+themselves, so to let an agent's pages have one, add the site under
+**◉ Permissions** (or press Always allow when it asks in your own tab). **◉ Permissions**
+in the sidebar lists what you decided, where you can change or remove it, or add a
+site. An entry covers its subdomains. **Allow** and **Deny** count only once. Agents
+can't change this list.
+
+Allowing location answers the question, so nothing waits. In this build a site
+still gets no actual position, because there is no location service.
+
 ## Site storage
 
 Some sites ask for storage access, for example Google when it is embedded in
@@ -277,6 +291,8 @@ Tandem (Electron/Chromium) <── bridge: task spaces, snapshots, filtered CDP
 - While an agent works, pages that ask for your location, notifications or
   storage access get a no (storage: unless you listed the site). Any other
   permission prompt (camera, microphone, ...) pauses the agent and asks you.
+  What you decided for a site with **Always allow** or **Always block** comes
+  first.
 - While you have control of a Space, agents see nothing of it and every command
   fails. Only your Hand back lets them in again.
 - Nothing listens on the network: the bridge is a user-only Unix socket. The
